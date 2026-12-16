@@ -8,6 +8,7 @@ import { notifyWebRevalidate, revalidateTargetFromEnv, revalidationTagsFor } fro
 import { alertSender, collectAlerts, ALERT_COOLDOWN_MS, redisCooldown } from '../ops/alerts.js';
 import { recordJobMetric } from '../ops/metrics.js';
 import { sendRefundReminders } from '../ops/reminders.js';
+import { sendSignatureReminders } from '../ops/signatureReminders.js';
 import { runRelayer } from '../payouts/loop.js';
 import { createRelayer } from '../payouts/relayer.js';
 import { anthropicModel } from '../ai/anthropic.js';
@@ -92,14 +93,16 @@ const reviewConsumer = reviewsOn
 const relayer = cfg.RELAYER_SECRET
   ? createRelayer({ rpcUrl: cfg.STELLAR_RPC_URL, networkPassphrase: cfg.STELLAR_NETWORK_PASSPHRASE, contractId: cfg.BOUNTY_CONTRACT_ID, secret: cfg.RELAYER_SECRET })
   : null;
-if (relayer) void runRelayer(deps.pulls, relayer, ac.signal, 5000, log);
-else log('relayer disabled: RELAYER_SECRET not set (testnet/dev only; mainnet needs a KMS signer)');
+const relayerDone: Promise<unknown> = relayer ? runRelayer(deps.pulls, relayer, ac.signal, 5000, log) : Promise.resolve();
+if (!relayer) log('relayer disabled: RELAYER_SECRET not set (testnet/dev only; mainnet needs a KMS signer)');
 
 // Reminders are real issue comments when GitHub is configured; otherwise they fail without being marked as sent.
 const commenter = ghClient ? githubIssueCommenter({ db, gh: ghClient }) : { comment: async () => notConfigured() };
 const reminderTimer = setInterval(() => {
   sendRefundReminders({ db, graceMs: 72 * 3600e3, webUrl: cfg.WEB_PUBLIC_URL, log, commenter: ghClient ? githubIssueCommenter({ db, gh: ghClient }) : { comment: async () => notConfigured() } })
     .catch((e) => log('reminders skipped', e instanceof Error ? e.message : String(e)));
+  sendSignatureReminders({ db, commenter, webUrl: cfg.WEB_PUBLIC_URL, log })
+    .catch((e) => log('signature reminders skipped', e instanceof Error ? e.message : String(e)));
   // rejection follow-ups that failed to post are retried here, without touching the rejected row
   retryPendingRejectComments({ db, commenter, log })
     .catch((e) => log('reject comment retry skipped', e instanceof Error ? e.message : String(e)));
@@ -111,7 +114,7 @@ const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, r
 const alertTimer = setInterval(async () => {
   try {
     const [balance, latest] = await Promise.all([relayer?.balanceXlm().catch(() => undefined), chain.server.getLatestLedger().then((l) => l.sequence).catch(() => undefined)]);
-    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
+    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, submittedStaleMinutes: cfg.ALERT_SUBMITTED_STALE_MINUTES, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
   } catch (e) { log('alert check failed', e instanceof Error ? e.message : String(e)); }
 }, 60_000);
 const webhookDeps = (jobLog: (msg: string, extra?: unknown) => void) => ({
@@ -148,6 +151,21 @@ const onApplied: ((a: AppliedBounty) => void) | undefined = githubOnApplied || r
       if (revalidateTarget) void notifyWebRevalidate(revalidateTarget, revalidationTagsFor(a.bountyId), { log });
     }
   : undefined;
-void runIndexer({ db, server: chain.server, contractId: cfg.BOUNTY_CONTRACT_ID, log, onAlert: (m) => void send([m]), ...(onApplied ? { onApplied } : {}) }, ac.signal);
-for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => { ac.abort(); clearInterval(alertTimer); clearInterval(reminderTimer); void Promise.all([w.close(), reviewConsumer?.close(), reviews?.close()]).then(() => { metricsRedis.disconnect(); cooldownRedis.disconnect(); process.exit(0); }); });
+// The loop promises are kept so shutdown can await an in-flight pass instead of exiting mid-write (#86).
+const indexerDone = runIndexer({ db, server: chain.server, contractId: cfg.BOUNTY_CONTRACT_ID, log, onAlert: (m) => void send([m]), ...(onApplied ? { onApplied } : {}) }, ac.signal);
+const loopsDone = Promise.allSettled([indexerDone, relayerDone]);
+const SHUTDOWN_LOOP_TIMEOUT_MS = 10_000;
+let shuttingDown = false;
+for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  ac.abort();
+  clearInterval(alertTimer);
+  clearInterval(reminderTimer);
+  const loopTimeout = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), SHUTDOWN_LOOP_TIMEOUT_MS).unref());
+  void Promise.race([loopsDone, loopTimeout]).then((outcome) => {
+    if (outcome === 'timeout') log('shutdown: loops did not stop in time, exiting anyway', { timeoutMs: SHUTDOWN_LOOP_TIMEOUT_MS });
+    return Promise.all([w.close(), reviewConsumer?.close(), reviews?.close()]);
+  }).then(() => { metricsRedis.disconnect(); cooldownRedis.disconnect(); process.exit(0); });
+});
 log('worker started');

@@ -1,6 +1,7 @@
 import type { Db } from '../db.js';
 import { relayRelease, type PayoutDeps } from './payout.js';
 import type { RelayerPort } from './ports.js';
+import { abortableSleep, loopDelayMs } from '../ops/loopTiming.js';
 
 /** Exponential backoff between attempts of the same payout (2 s, 4 s, 8 s, ...). */
 export const backoffMs = (attempts: number) => Math.min(2 ** Math.max(attempts, 1) * 1000, 5 * 60_000);
@@ -44,8 +45,16 @@ export async function relayerPass(
 
 export async function runRelayer(d: PayoutDeps & { db: Db }, r: RelayerPort, signal: AbortSignal, intervalMs = 5000, log?: (m: string, x?: unknown) => void) {
   // No in-memory backoff state: a fresh process reads nextAttemptAt from the DB.
+  // Consecutive failed passes stretch the wait up to a cap (#85); a successful pass resets it.
+  let consecutiveFailures = 0;
   while (!signal.aborted) {
-    try { await relayerPass(d, r, undefined, Date.now, log); } catch (e) { log?.('relayer pass failed', e instanceof Error ? e.message : String(e)); }
-    await new Promise((res) => setTimeout(res, intervalMs));
+    try {
+      await relayerPass(d, r, undefined, Date.now, log);
+      consecutiveFailures = 0;
+    } catch (e) {
+      consecutiveFailures++;
+      log?.('relayer pass failed', { error: e instanceof Error ? e.message : String(e), consecutiveFailures });
+    }
+    await abortableSleep(loopDelayMs(consecutiveFailures, intervalMs), signal);
   }
 }
