@@ -2,6 +2,7 @@ import type { rpc } from '@stellar/stellar-sdk';
 import type { Db } from '../db.js';
 import { applyEvent, type Outcome } from './apply.js';
 import { decodeEvent } from './decode.js';
+import { abortableSleep, loopDelayMs } from '../ops/loopTiming.js';
 
 export const CURSOR_ID = 'bounty_escrow';
 
@@ -154,12 +155,16 @@ export async function pollOnce(d: IndexerDeps, startLedgerFallback?: number): Pr
 }
 
 export async function run(d: IndexerDeps, signal: AbortSignal, intervalMs = 5000): Promise<void> {
+  // Consecutive failures stretch the wait (#85); a success resets it. Sleeps stop at shutdown (#86).
+  let consecutiveFailures = 0;
   while (!signal.aborted) {
     try {
       await pollOnce(d);
+      consecutiveFailures = 0;
     } catch (e) {
+      consecutiveFailures++;
       d.log?.('poll failed', errorMessage(e));
     }
-    await new Promise((r) => setTimeout(r, intervalMs));
+    await abortableSleep(loopDelayMs(consecutiveFailures, intervalMs), signal);
   }
 }
