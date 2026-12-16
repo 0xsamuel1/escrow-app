@@ -32,7 +32,7 @@ const NOTICE: Record<string, string> = {
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
-  const b = await apiGet<Pick<Detail, 'issueTitle' | 'issueNumber' | 'repo' | 'amount' | 'token'>>(`/bounties/${encodeURIComponent(id)}`);
+  const b = await apiGet<Pick<Detail, 'issueTitle' | 'issueNumber' | 'repo' | 'amount' | 'token'>>(`/bounties/${encodeURIComponent(id)}`, 'public');
   if (!b) return { title: 'Bounty not found · SkillEscrow' };
   const title = b.issueTitle || `Issue #${b.issueNumber}`;
   return {
@@ -63,8 +63,8 @@ function stepper(b: Detail): { steps: readonly string[]; done: number; active: b
 export default async function Bounty({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const [response, config] = await Promise.all([
-    apiGetResult<Detail>(`/bounties/${encodeURIComponent(id)}`),
-    apiGet<{ tokens: TokenInfo[] }>('/config'),
+    apiGetResult<Detail>(`/bounties/${encodeURIComponent(id)}`, 'public'),
+    apiGet<{ tokens: TokenInfo[] }>('/config', 'public'),
   ]);
   if (response.kind === 'not_found') notFound();
   if (response.kind === 'unavailable') return <><h1>Temporarily unavailable</h1><p className="muted">The bounty service is unavailable. This is not a missing page; please retry shortly.</p></>;
@@ -78,6 +78,9 @@ export default async function Bounty({ params }: { params: Promise<{ id: string 
 
   return (
     <>
+      {response.stale ? (
+        <p role="status" className="muted">Data may be out of date. The bounty service is slow to respond, so this page shows its last good copy.</p>
+      ) : null}
       <p className="crumbs"><Link href="/">Bounties</Link> / {b.repo.fullName} / #{b.issueNumber}</p>
       <h1 className="title">{b.issueTitle || `Issue #${b.issueNumber}`}</h1>
 

@@ -1,7 +1,9 @@
 'use client';
 import { getNetworkDetails, isConnected, requestAccess, signMessage, signTransaction } from '@stellar/freighter-api';
 
-export class WalletUxError extends Error {}
+export class WalletUxError extends Error {
+  name = 'WalletUxError';
+}
 
 /** Connects Freighter and refuses when it is on a different network than the app. */
 export async function connect(expectedPassphrase: string): Promise<string> {

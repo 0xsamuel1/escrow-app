@@ -3,6 +3,7 @@ import { Geist, Geist_Mono, Instrument_Serif } from 'next/font/google';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import './globals.css';
+import { MonitoringClient } from '@/components/monitoring-client';
 
 const sans = Geist({ subsets: ['latin'], variable: '--font-sans', display: 'swap' });
 const mono = Geist_Mono({ subsets: ['latin'], variable: '--font-mono', display: 'swap' });
@@ -41,6 +42,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           </nav>
         </header>
         <main>{children}</main>
+        <MonitoringClient />
         <footer className="foot">
           <span>Funds are held by a Soroban contract on Stellar, not by us.</span>
           <span>AI reviews are advisory. Merging is the approval.</span>

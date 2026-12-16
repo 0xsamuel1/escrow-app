@@ -3,7 +3,8 @@ import { Redis } from 'ioredis';
 import { loadConfig, loadDotEnv } from '../config.js';
 import { createChain } from '../chain/client.js';
 import { createDb } from '../db.js';
-import { run as runIndexer } from '../indexer/indexer.js';
+import { run as runIndexer, type AppliedBounty } from '../indexer/indexer.js';
+import { notifyWebRevalidate, revalidateTargetFromEnv, revalidationTagsFor } from '../indexer/revalidate.js';
 import { alertSender, collectAlerts, ALERT_COOLDOWN_MS, redisCooldown } from '../ops/alerts.js';
 import { recordJobMetric } from '../ops/metrics.js';
 import { sendRefundReminders } from '../ops/reminders.js';
@@ -138,7 +139,15 @@ const w = webhookWorker(cfg.REDIS_URL, async (job) => {
 });
 w.worker.on('failed', (j, e) => deliveryLog(j?.data.deliveryId ?? j?.data.id)('webhook job failed', { id: j?.id, error: e.message }));
 // every chain event for a bounty refreshes its GitHub card (coalesced per batch; releases announce payout)
-const onApplied = sync ? handleApplied(sync, cfg.EXPLORER_TX_URL_TEMPLATE, log) : undefined;
+const githubOnApplied = sync ? handleApplied(sync, cfg.EXPLORER_TX_URL_TEMPLATE, log) : undefined;
+// After commit, purge the web app's cached pages for the bounty (no-op unless REVALIDATE_URL and REVALIDATE_SECRET are set).
+const revalidateTarget = revalidateTargetFromEnv(process.env);
+const onApplied: ((a: AppliedBounty) => void) | undefined = githubOnApplied || revalidateTarget
+  ? (a) => {
+      githubOnApplied?.(a);
+      if (revalidateTarget) void notifyWebRevalidate(revalidateTarget, revalidationTagsFor(a.bountyId), { log });
+    }
+  : undefined;
 void runIndexer({ db, server: chain.server, contractId: cfg.BOUNTY_CONTRACT_ID, log, onAlert: (m) => void send([m]), ...(onApplied ? { onApplied } : {}) }, ac.signal);
 for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => { ac.abort(); clearInterval(alertTimer); clearInterval(reminderTimer); void Promise.all([w.close(), reviewConsumer?.close(), reviews?.close()]).then(() => { metricsRedis.disconnect(); cooldownRedis.disconnect(); process.exit(0); }); });
 log('worker started');

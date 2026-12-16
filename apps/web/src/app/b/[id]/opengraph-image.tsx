@@ -5,7 +5,7 @@ export const runtime = 'edge';
 
 export default async function OpenGraphImage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const b = await apiGet<{ issueTitle: string; issueNumber: number; amount: string; token: string; repo: { fullName: string } }>(`/bounties/${encodeURIComponent(id)}`);
+  const b = await apiGet<{ issueTitle: string; issueNumber: number; amount: string; token: string; repo: { fullName: string } }>(`/bounties/${encodeURIComponent(id)}`, 'public');
   const title = b?.issueTitle || `Bounty #${b?.issueNumber ?? id}`;
   return new ImageResponse(
     <div style={{ background: '#f6f5f1', color: '#121210', width: '1200px', height: '630px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '72px', fontFamily: 'sans-serif' }}>
