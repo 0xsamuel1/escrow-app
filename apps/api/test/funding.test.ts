@@ -148,6 +148,12 @@ describe('maintainer release and refund', () => {
     await db.payout.update({ where: { idempotencyKey: 'release:1' }, data: { status: 'QUEUED' } });
     expect((await post(a, '/bounties/1/release/build', h, {})).json().error.code).toBe('nothing_to_release');
   });
+  it('refund: a bounty the chain already closed is refused, though the database still says OPEN (#310)', async () => {
+    const { a, h } = await login(6n, MAINT);
+    chainStatus = 'Released';
+    expect((await post(a, '/bounties/1/refund/build', h, {})).json().error.code).toBe('not_open');
+    chainStatus = 'Open';
+  });
   it('refund: maintainer only, chain re-read, contract enforces the window', async () => {
     const { a, h } = await login(6n, MAINT);
     expect((await post(a, '/bounties/1/refund/build', h, {})).json()).toEqual({ xdr: 'REFXDR' });
