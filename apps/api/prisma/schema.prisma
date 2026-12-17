@@ -27,6 +27,9 @@ model Session {
   user      User     @relation(fields: [userId], references: [id])
   expiresAt DateTime
   createdAt DateTime @default(now())
+  // #320: coarse login context shown on the sessions screen.
+  ipPrefix  String   @default("")
+  userAgent String   @default("")
   @@index([userId])
 }
 
@@ -174,6 +177,9 @@ model AiReview {
   flags        String[]
   inputTokens  Int
   outputTokens Int
+  // #324: what part of the diff the model actually saw.
+  diffTruncated Boolean   @default(false)
+  diffExcluded   String[]  @default([])
   commentId    BigInt?
   createdAt    DateTime    @default(now())
   @@unique([prId, headSha])
