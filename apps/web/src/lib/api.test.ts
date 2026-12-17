@@ -41,8 +41,18 @@ describe('daysLeft', () => {
     expect(daysLeft('2026-11-02T05:00:00Z', now)).toBe('5h left');
   });
 
-  it('rounds a partially elapsed day up to at least one hour', () => {
-    expect(daysLeft('2026-11-02T00:30:00Z', now)).toBe('1h left');
+  it('shows minutes when less than an hour is left, with singular and plural wording', () => {
+    expect(daysLeft('2026-11-02T00:30:00Z', now)).toBe('30 minutes left');
+    expect(daysLeft('2026-11-02T00:59:00Z', now)).toBe('59 minutes left');
+    expect(daysLeft('2026-11-02T00:01:00Z', now)).toBe('1 minute left');
+  });
+
+  it('rounds sub-minute time up to one minute', () => {
+    expect(daysLeft('2026-11-02T00:00:30Z', now)).toBe('1 minute left');
+  });
+
+  it('switches to hours at exactly one hour', () => {
+    expect(daysLeft('2026-11-02T01:00:00Z', now)).toBe('1h left');
   });
 
   it('reports a past deadline, including exactly at the deadline', () => {
