@@ -1,6 +1,9 @@
 import { headerRules } from './security-headers.mjs';
+import { resolveNetwork } from './network-config.mjs';
 
 const api = process.env.API_INTERNAL_URL ?? 'http://localhost:3001';
+// Startup check: throws (and stops `next dev`, `next build` and `next start`) when the network settings disagree.
+const network = resolveNetwork(process.env);
 /** @type {import('next').NextConfig} */
 export default {
   transpilePackages: ['@skillescrow/shared'],
@@ -13,6 +16,8 @@ export default {
     return [
       { source: '/api/:path*', destination: `${api}/:path*` },
       { source: '/health', destination: `${api}/health` },
+      // Account lookups for the payout readiness check go through this origin, not straight to Horizon.
+      { source: '/horizon/accounts/:account', destination: `${network.horizonUrl}/accounts/:account` },
     ];
   },
 };

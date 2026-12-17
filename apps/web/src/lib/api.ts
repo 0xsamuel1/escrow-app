@@ -2,6 +2,7 @@ import { fromBaseUnits } from '@skillescrow/shared/src/amounts';
 import { cachePlanFor, type ReadScope } from './cache-policy';
 import { reporter } from './monitoring';
 import { routeOf } from './monitoring/steps';
+import { explorerTxUrl } from './network';
 
 /** Reports an API failure by route and status only: never the response body or query string. */
 function reportApiFailure(path: string, status: number | 'network'): void {
@@ -113,8 +114,8 @@ export function daysLeft(deadline: string, now = Date.now()): string {
   return d >= 1 ? `${d}d left` : `${Math.max(1, Math.floor(ms / 36e5))}h left`;
 }
 
-export const explorerTx = (hash: string) =>
-  (process.env.NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE ?? 'https://stellar.expert/explorer/testnet/tx/{hash}').replace('{hash}', encodeURIComponent(hash));
+/** Link to a transaction in the explorer of the configured network (see `network.ts`). */
+export const explorerTx = (hash: string): string => explorerTxUrl(hash);
 
 /** Share of the bounty's lifetime still remaining, 0..1 (drives the deadline bar). */
 export function timeLeftFraction(createdAt: string, deadline: string, now = Date.now()): number {
