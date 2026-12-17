@@ -110,7 +110,10 @@ export function daysLeft(deadline: string, now = Date.now()): string {
   const ms = new Date(deadline).getTime() - now;
   if (ms <= 0) return 'deadline passed';
   const d = Math.floor(ms / 864e5);
-  return d >= 1 ? `${d}d left` : `${Math.max(1, Math.floor(ms / 36e5))}h left`;
+  if (d >= 1) return `${d}d left`;
+  const h = Math.floor(ms / 36e5);
+  if (h >= 1) return `${h}h left`;
+  return `${plural(Math.max(1, Math.floor(ms / 6e4)), 'minute')} left`;
 }
 
 export const explorerTx = (hash: string) =>
