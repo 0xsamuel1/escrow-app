@@ -1,5 +1,6 @@
 import { createErrorReporter, type ErrorReporter } from './reporter';
 import { createStoreTransport } from './sentry-transport';
+import { stellarNetwork } from '../network';
 
 /**
  * The app-wide reporter. Reporting is off unless NEXT_PUBLIC_ERROR_REPORTING_DSN is set at build
@@ -10,7 +11,7 @@ const dsn = process.env.NEXT_PUBLIC_ERROR_REPORTING_DSN;
 export const reporter: ErrorReporter = createErrorReporter({
   dsn,
   release: process.env.NEXT_PUBLIC_RELEASE,
-  environment: process.env.NEXT_PUBLIC_STELLAR_NETWORK,
+  environment: stellarNetwork().name,
   transport: createStoreTransport(dsn),
 });
 
