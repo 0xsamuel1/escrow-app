@@ -1,6 +1,7 @@
 import { PullRequestState } from '@prisma/client';
 import type { Db } from '../db.js';
 import type { PullFile } from '../github/client.js';
+import { buildDiff } from './input.js';
 import { diffHash, rankPrs, renderReview, reviewPr, type ModelPort, type Rankable } from './review.js';
 import type { Review } from './schema.js';
 
@@ -72,6 +73,12 @@ export async function runPrReview(d: ReviewDeps, prId: bigint, opts: { force?: b
   ]);
   const patchFiles = files.map((f) => ({ path: f.filename, additions: f.additions, deletions: f.deletions, ...(f.patch !== undefined ? { patch: f.patch } : {}) }));
 
+  // #324: compute what the prompt builder will actually show, so the review
+  // row and the posted comment both record any exclusion or truncation.
+  const diffPlan = buildDiff(patchFiles);
+  if (diffPlan.truncated) extra.push('diff_truncated');
+  if (diffPlan.excluded.length > 0) extra.push('diff_partial');
+
   // signals computed by code, not by the model
   const hash = diffHash(patchFiles);
   const extra: Review['flags'] = [];
@@ -91,8 +98,8 @@ export async function runPrReview(d: ReviewDeps, prId: bigint, opts: { force?: b
   const previous = await d.db.aiReview.findFirst({ where: { prId, commentId: { not: null } }, orderBy: { createdAt: 'desc' } });
   const saved = await d.db.aiReview.upsert({
     where: { prId_headSha: { prId, headSha: sha } },
-    create: { prId, headSha: sha, model: d.modelName, verdict: review.verdict, score: review.score, result: review as never, flags: review.flags, inputTokens: out.inputTokens, outputTokens: out.outputTokens, commentId: previous?.commentId ?? null },
-    update: { model: d.modelName, verdict: review.verdict, score: review.score, result: review as never, flags: review.flags, inputTokens: out.inputTokens, outputTokens: out.outputTokens },
+    create: { prId, headSha: sha, model: d.modelName, verdict: review.verdict, score: review.score, result: review as never, flags: review.flags, inputTokens: out.inputTokens, outputTokens: out.outputTokens, diffTruncated: diffPlan.truncated, diffExcluded: diffPlan.excluded, commentId: previous?.commentId ?? null },
+    update: { model: d.modelName, verdict: review.verdict, score: review.score, result: review as never, flags: review.flags, inputTokens: out.inputTokens, outputTokens: out.outputTokens, diffTruncated: diffPlan.truncated, diffExcluded: diffPlan.excluded },
   });
   await d.db.pullRequest.update({ where: { id: prId }, data: { diffHash: hash, headSha: sha } });
 
@@ -105,7 +112,10 @@ export async function runPrReview(d: ReviewDeps, prId: bigint, opts: { force?: b
     id: String(p.id), verdict: p.reviews[0]!.verdict as Review['verdict'], score: p.reviews[0]!.score, ci: p.id === prId ? ci : 'none', submittedAt: new Date(live.created_at).getTime(),
   }));
   const order = rankPrs(rankables);
-  const body = renderReview(review, { rank: order.indexOf(String(prId)) + 1 || 1, of: Math.max(order.length, 1), sha, model: d.modelName });
+  const shownCount = patchFiles.filter((f) => !diffPlan.excluded.includes(f.path)).length;
+  const body = renderReview(review, { rank: order.indexOf(String(prId)) + 1 || 1, of: Math.max(order.length, 1), sha, model: d.modelName })
+    + (diffPlan.excluded.length === 0 && !diffPlan.truncated ? '' :
+      `\n\n**Reviewed diff:** ${shownCount} of ${patchFiles.length} file(s) shown${diffPlan.truncated ? ' (diff truncated to budget)' : ''}${diffPlan.excluded.length ? `, ${diffPlan.excluded.length} excluded (locks, build output or over budget)` : ''}. Score reflects only the shown diff.`);
 
   if (saved.commentId) {
     await d.gh.updateComment(installation, repo, saved.commentId, body);

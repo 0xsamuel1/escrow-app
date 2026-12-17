@@ -11,6 +11,7 @@ import { EarningsList, FundedList, loadList, type Earning, type Funded, type Lis
 import { ConfirmDialog } from './confirm-dialog';
 
 interface Me { login: string; wallet: string | null; csrfToken: string }
+interface SessionRow { id: string; createdAt: string; expiresAt: string; ipPrefix: string; userAgent: string; current?: boolean }
 
 export default function Account() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -23,6 +24,7 @@ export default function Account() {
   const [earnings, setEarnings] = useState<ListState<Earning>>({ kind: 'loading' });
   const [submitted, setSubmitted] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ id: string; kind: 'release' | 'refund' } | null>(null);
+  const [sessions, setSessions] = useState<SessionRow[] | null>(null);
   const tx = useSignedTransaction();
 
   const loadFunded = useCallback(() => {
@@ -34,12 +36,17 @@ export default function Account() {
     void loadList<Earning>('/api/me/earnings').then(setEarnings);
   }, []);
 
+  const loadSessions = useCallback(() => {
+    void fetch('/api/auth/sessions').then((r) => (r.ok ? r.json() : [])).then((rows: SessionRow[]) => setSessions(Array.isArray(rows) ? rows : []), () => setSessions([]));
+  }, []);
+
   useEffect(() => {
     fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then(setMe, () => setMe(null));
     loadFunded();
     loadEarnings();
+    loadSessions();
     fetch('/api/config').then((r) => (r.ok ? r.json() : null)).then((c) => setTokens(c?.tokens ?? []), () => setTokens([]));
-  }, [loadFunded, loadEarnings]);
+  }, [loadFunded, loadEarnings, loadSessions]);
 
   useEffect(() => {
     if (!me?.wallet) {
@@ -99,6 +106,30 @@ export default function Account() {
     const { id, kind } = confirm;
     setConfirm(null);
     void act(id, kind);
+  }
+
+  /** #322: remove a wrongly linked wallet; pending payouts simply wait for a new link. */
+  async function unlink() {
+    if (!me) return;
+    const ok = window.confirm('Unlink this wallet? Payouts waiting for it will stay pending until you link another wallet.');
+    if (!ok) return;
+    setBusy(true); setMsg(null);
+    try {
+      const r = await fetch('/api/wallet', { method: 'DELETE', headers: { 'x-csrf-token': me.csrfToken } });
+      if (!r.ok) throw new WalletUxError('Could not unlink the wallet.');
+      setMe({ ...me, wallet: null });
+      setMsg({ ok: true, text: 'Wallet unlinked.' });
+    } catch {
+      setMsg({ ok: false, text: 'Could not unlink the wallet. Please try again.' });
+    } finally { setBusy(false); }
+  }
+
+  /** #320: revoke one other session of this account. */
+  async function revokeSession(id: string) {
+    if (!me) return;
+    const r = await fetch(`/api/auth/sessions/${id}`, { method: 'DELETE', headers: { 'x-csrf-token': me.csrfToken } });
+    setMsg({ ok: r.ok, text: r.ok ? 'Session revoked.' : 'Could not revoke that session.' });
+    loadSessions();
   }
 
   async function link() {
@@ -168,7 +199,24 @@ export default function Account() {
         <p className="muted">No wallet linked. Link one to be paid when your PR is merged.</p>
       )}
       <button onClick={link} disabled={working}>{busy ? 'Waiting for Freighter…' : me.wallet ? 'Change wallet' : 'Link wallet'}</button>
+      {me.wallet && <button onClick={unlink} disabled={working}>Unlink wallet</button>}
       {msg && <p role="status" className={msg.ok ? 'ok' : 'error'}>{msg.text}</p>}
+      <h2>Sessions</h2>
+      {sessions === null ? <p className="muted">Loading sessions…</p> : sessions.length === 0 ? <p className="muted">No other sessions recorded.</p> : (
+        <ul style={{ margin: 0, paddingLeft: '1rem' }}>
+          {sessions.map((row) => (
+            <li key={row.id} className="muted small">
+              {new Date(row.createdAt).toLocaleString()} · {row.ipPrefix || 'unknown network'} · {row.userAgent ? row.userAgent.slice(0, 60) : 'unknown client'}
+              {row.current ? ' · current session' : (
+                <>
+                  {' '}
+                  <button onClick={() => void revokeSession(row.id)} disabled={working}>Revoke</button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
       <h2>Funded bounties</h2>
       <FundedList state={funded} tokens={tokens} busy={working} onRetry={loadFunded} onAction={(id, kind) => setConfirm({ id, kind })} />
       {confirm && confirmed && (
