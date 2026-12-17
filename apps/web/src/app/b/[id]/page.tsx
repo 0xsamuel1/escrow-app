@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { Metadata } from 'next';
 import { apiGet, apiGetResult, daysLeft, explorerTx, money, type TokenInfo } from '@/lib/api';
+import { bountyMetadata, type BountyMetaFields } from '@/lib/bounty-metadata';
 import { CopyButton } from '@/components/CopyButton';
 import { WalletReminder } from '@/components/WalletReminder';
 import { Deadline } from './deadline';
@@ -32,15 +33,7 @@ const NOTICE: Record<string, string> = {
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
-  const b = await apiGet<Pick<Detail, 'issueTitle' | 'issueNumber' | 'repo' | 'amount' | 'token'>>(`/bounties/${encodeURIComponent(id)}`, 'public');
-  if (!b) return { title: 'Bounty not found · SkillEscrow' };
-  const title = b.issueTitle || `Issue #${b.issueNumber}`;
-  return {
-    title: `${title} · SkillEscrow`,
-    description: `${b.repo.fullName} · ${money(b.amount, b.token)} bounty on Stellar.`,
-    openGraph: { title, description: `${b.repo.fullName} bounty on Stellar.`, type: 'article', images: [`/b/${encodeURIComponent(id)}/opengraph-image`] },
-    twitter: { card: 'summary_large_image', title, description: `${b.repo.fullName} bounty on Stellar.` },
-  };
+  return bountyMetadata(id, await apiGetResult<BountyMetaFields>(`/bounties/${encodeURIComponent(id)}`, 'public'));
 }
 
 /** How far along the funded → paid path this bounty is: steps done, and which one is current. */
