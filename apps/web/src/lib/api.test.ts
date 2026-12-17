@@ -121,6 +121,16 @@ describe('explorerTx', () => {
     vi.stubEnv('NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE', 'https://explorer.example/tx/{hash}');
     expect(explorerTx('abc123')).toBe('https://explorer.example/tx/abc123');
   });
+
+  it('derives the default from the configured network when no template is set (#362)', () => {
+    vi.stubEnv('NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE', '');
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'testnet');
+    expect(explorerTx('abc123')).toBe('https://stellar.expert/explorer/testnet/tx/abc123');
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'public');
+    expect(explorerTx('abc123')).toBe('https://stellar.expert/explorer/public/tx/abc123');
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'mainnet');
+    expect(explorerTx('abc123')).toBe('https://stellar.expert/explorer/public/tx/abc123');
+  });
 });
 
 describe('refundWindow', () => {

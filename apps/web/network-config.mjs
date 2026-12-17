@@ -121,3 +121,19 @@ export function resolveNetwork(env) {
     explorerTxTemplate: explorerTxTemplate ?? known?.explorerTxTemplate ?? `${resolvedHorizon}/transactions/{hash}`,
   };
 }
+
+/**
+ * Non-fatal problems with a resolved network, logged when the app builds or starts (#362). The hard check in
+ * `resolveNetwork` only recognises `/explorer/<network>/` paths; this also catches other testnet explorers, so a
+ * mainnet deployment never silently links real transactions to a testnet explorer.
+ *
+ * @param {StellarNetwork} network
+ * @returns {string[]}
+ */
+export function networkWarnings(network) {
+  const warnings = [];
+  if (network.name === 'public' && /testnet/i.test(network.explorerTxTemplate)) {
+    warnings.push(`NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE (${network.explorerTxTemplate}) looks like a testnet explorer, but the network is public; transaction links would point at testnet`);
+  }
+  return warnings;
+}
