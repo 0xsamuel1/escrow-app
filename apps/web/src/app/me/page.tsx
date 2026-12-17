@@ -1,14 +1,15 @@
 'use client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { checkWalletBalances, type HorizonAccount, type PayoutToken } from '@skillescrow/shared/src/readiness';
+import { checkWalletBalances, type PayoutToken } from '@skillescrow/shared/src/readiness';
 import { errorText } from '@/lib/errors';
 import { connect, signLinkMessage, WalletUxError } from '@/lib/wallet';
 import { explorerTx, formatAddress, money, symbolFor, type TokenInfo } from '@/lib/api';
-import { horizonAccountPath, networkPassphrase } from '@/lib/network';
+import { networkPassphrase } from '@/lib/network';
 import { useSignedTransaction } from '@/lib/useSignedTransaction';
 import { CopyButton } from '@/components/CopyButton';
 import { EarningsList, FundedList, loadList, type Earning, type Funded, type ListState } from './account-lists';
 import { ConfirmDialog } from './confirm-dialog';
+import { startAccountLookup, type WalletAccount } from './wallet-account';
 
 interface Me { login: string; wallet: string | null; csrfToken: string }
 interface SessionRow { id: string; createdAt: string; expiresAt: string; ipPrefix: string; userAgent: string; current?: boolean }
@@ -18,8 +19,7 @@ export default function Account() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [funded, setFunded] = useState<ListState<Funded>>({ kind: 'loading' });
-  const [account, setAccount] = useState<HorizonAccount | null>(null);
-  const [accountLoaded, setAccountLoaded] = useState(false);
+  const [lookup, setLookup] = useState<WalletAccount | null>(null);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [earnings, setEarnings] = useState<ListState<Earning>>({ kind: 'loading' });
   const [submitted, setSubmitted] = useState<string | null>(null);
@@ -48,20 +48,18 @@ export default function Account() {
     fetch('/api/config').then((r) => (r.ok ? r.json() : null)).then((c) => setTokens(c?.tokens ?? []), () => setTokens([]));
   }, [loadFunded, loadEarnings, loadSessions]);
 
+  // #358: the lookup is aborted when the wallet changes, and its result is ignored after that.
   useEffect(() => {
-    if (!me?.wallet) {
-      setAccount(null);
-      setAccountLoaded(false);
-      return;
-    }
-    setAccountLoaded(false);
-    // Same-origin: next.config.mjs forwards this to the Horizon of the configured network.
-    fetch(horizonAccountPath(me.wallet))
-      .then((r) => (r.ok ? r.json() : null))
-      .then((acc: HorizonAccount | null) => setAccount(acc))
-      .catch(() => setAccount(null))
-      .finally(() => setAccountLoaded(true));
+    if (!me?.wallet) return;
+    const stop = startAccountLookup(me.wallet, setLookup);
+    return () => {
+      stop();
+      setLookup(null);
+    };
   }, [me?.wallet]);
+  /** Only a result for the wallet shown counts; anything else means the check is still running. */
+  const walletAccount = me?.wallet && lookup?.wallet === me.wallet ? lookup : null;
+  const checkingReadiness = Boolean(me?.wallet) && !walletAccount;
 
   /** Tokens to check: those of open bounties and of unpaid earnings. Defaults to USDC. */
   const payoutTokens = useMemo<PayoutToken[]>(() => {
@@ -73,10 +71,10 @@ export default function Account() {
   }, [funded, earnings, tokens]);
 
   const readiness = useMemo(
-    () => (accountLoaded
-      ? checkWalletBalances(account, payoutTokens, { usdcIssuer: process.env.NEXT_PUBLIC_USDC_ISSUER })
+    () => (walletAccount
+      ? checkWalletBalances(walletAccount.account, payoutTokens, { usdcIssuer: process.env.NEXT_PUBLIC_USDC_ISSUER })
       : null),
-    [account, accountLoaded, payoutTokens],
+    [walletAccount, payoutTokens],
   );
 
   const closeConfirm = useCallback(() => setConfirm(null), []);
@@ -170,6 +168,7 @@ export default function Account() {
       {me.wallet ? (
         <>
           <p>Linked: <code data-address={me.wallet} title={me.wallet}>{formatAddress(me.wallet).display}</code><CopyButton value={me.wallet} label="wallet address" /></p>
+          {checkingReadiness && <p className="muted" role="status" aria-live="polite">Checking payout readiness…</p>}
           {readiness && (
             <div className={`panel ${readiness.ready ? 'ok-panel' : 'warn-panel'}`} style={{ marginBottom: '1rem' }}>
               <p style={{ margin: 0 }}>
