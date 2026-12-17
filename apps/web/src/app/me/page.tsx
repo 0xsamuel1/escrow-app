@@ -1,9 +1,9 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
-import { checkWalletBalances, type WalletReadiness } from '@skillescrow/shared/src/readiness';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { checkWalletBalances, type HorizonAccount, type PayoutToken } from '@skillescrow/shared/src/readiness';
 import { errorText } from '@/lib/errors';
 import { connect, signLinkMessage, WalletUxError } from '@/lib/wallet';
-import { explorerTx, formatAddress, money, type TokenInfo } from '@/lib/api';
+import { explorerTx, formatAddress, money, symbolFor, type TokenInfo } from '@/lib/api';
 import { horizonAccountPath, networkPassphrase } from '@/lib/network';
 import { useSignedTransaction } from '@/lib/useSignedTransaction';
 import { CopyButton } from '@/components/CopyButton';
@@ -17,7 +17,8 @@ export default function Account() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [funded, setFunded] = useState<ListState<Funded>>({ kind: 'loading' });
-  const [readiness, setReadiness] = useState<WalletReadiness | null>(null);
+  const [account, setAccount] = useState<HorizonAccount | null>(null);
+  const [accountLoaded, setAccountLoaded] = useState(false);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [earnings, setEarnings] = useState<ListState<Earning>>({ kind: 'loading' });
   const [submitted, setSubmitted] = useState<string | null>(null);
@@ -42,20 +43,34 @@ export default function Account() {
 
   useEffect(() => {
     if (!me?.wallet) {
-      setReadiness(null);
+      setAccount(null);
+      setAccountLoaded(false);
       return;
     }
+    setAccountLoaded(false);
     // Same-origin: next.config.mjs forwards this to the Horizon of the configured network.
     fetch(horizonAccountPath(me.wallet))
       .then((r) => (r.ok ? r.json() : null))
-      .then((acc) => {
-        const res = checkWalletBalances(acc?.balances, 'USDC');
-        setReadiness(res);
-      })
-      .catch(() => {
-        setReadiness(checkWalletBalances(undefined, 'USDC'));
-      });
+      .then((acc: HorizonAccount | null) => setAccount(acc))
+      .catch(() => setAccount(null))
+      .finally(() => setAccountLoaded(true));
   }, [me?.wallet]);
+
+  /** Tokens to check: those of open bounties and of unpaid earnings. Defaults to USDC. */
+  const payoutTokens = useMemo<PayoutToken[]>(() => {
+    const symbols = new Set<string>();
+    if (funded.kind === 'ok') for (const f of funded.items) if (f.status === 'OPEN') symbols.add(symbolFor(f.token, tokens));
+    if (earnings.kind === 'ok') for (const e of earnings.items) if (!e.txHash) symbols.add(symbolFor(e.bounty.token, tokens));
+    const known = Array.from(symbols).filter((s): s is PayoutToken => s === 'USDC' || s === 'XLM');
+    return known.length > 0 ? known : ['USDC'];
+  }, [funded, earnings, tokens]);
+
+  const readiness = useMemo(
+    () => (accountLoaded
+      ? checkWalletBalances(account, payoutTokens, { usdcIssuer: process.env.NEXT_PUBLIC_USDC_ISSUER })
+      : null),
+    [account, accountLoaded, payoutTokens],
+  );
 
   const closeConfirm = useCallback(() => setConfirm(null), []);
 
@@ -127,13 +142,18 @@ export default function Account() {
           {readiness && (
             <div className={`panel ${readiness.ready ? 'ok-panel' : 'warn-panel'}`} style={{ marginBottom: '1rem' }}>
               <p style={{ margin: 0 }}>
-                <strong>Payout Readiness: </strong>
-                {readiness.ready ? (
-                  <span className="badge">Ready for USDC payouts</span>
-                ) : (
-                  <span className="badge" style={{ color: 'var(--red, #e53e3e)' }}>Setup needed</span>
-                )}
+                <strong>Payout Readiness</strong>
               </p>
+              {readiness.tokens.map((t) => (
+                <p key={t.token} style={{ margin: '0.25rem 0 0' }}>
+                  {t.token}:{' '}
+                  {t.ready ? (
+                    <span className="badge">Ready for {t.token} payouts</span>
+                  ) : (
+                    <span className="badge" style={{ color: 'var(--red, #e53e3e)' }}>Setup needed</span>
+                  )}
+                </p>
+              ))}
               {readiness.warnings.length > 0 && (
                 <ul style={{ margin: '0.5rem 0 0 1rem', padding: 0 }}>
                   {readiness.warnings.map((w, idx) => (
