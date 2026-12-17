@@ -94,14 +94,14 @@ describe('parseCommand', () => {
     ['/bounty 50 USDC 14d\r\nignored text', { kind: 'fund', amount: 500000000n, token: 'USDC', days: 14 }],
     ['/BOUNTY 50 USDC 14d', { kind: 'fund', amount: 500000000n, token: 'USDC', days: 14 }],
     ['/bounty 50 USDC 999d', { kind: 'fund', amount: 500000000n, token: 'USDC', days: 999 }],
-    ['/bounty 50usdc', { kind: 'error', message: 'Invalid amount "50usdc".' }],
-    ['/bounty 50 USDC 14 d', { kind: 'error', message: 'Unrecognised "14". Usage: /bounty <amount> [USDC|XLM] [<days>d]' }],
+    ['/bounty 50usdc', { kind: 'error', message: 'Invalid amount "50usdc". Accepted forms: 50, 12.5, .5 or 5.' }],
+    ['/bounty 50 USDC 14 d', { kind: 'error', message: 'Unknown token "14". This deployment accepts USDC or XLM.' }],
     ['/bounty 50 USDC 0d', { kind: 'error', message: 'Duration must be at least 1 day.' }],
-    ['/bounty 50 USDC 14d extra', { kind: 'error', message: 'Unrecognised "extra". Usage: /bounty <amount> [USDC|XLM] [<days>d]' }],
-    ['/bounty 50 USDC 🚀', { kind: 'error', message: 'Unrecognised "🚀". Usage: /bounty <amount> [USDC|XLM] [<days>d]' }],
-    ['/bounty 1.00000001', { kind: 'error', message: 'Invalid amount "1.00000001".' }],
-    ['/bounty +5', { kind: 'error', message: 'Invalid amount "+5".' }],
-    ['/bounty -5', { kind: 'error', message: 'Invalid amount "-5".' }],
+    ['/bounty 50 USDC 14d extra', { kind: 'error', message: 'Unknown token "extra". This deployment accepts USDC or XLM.' }],
+    ['/bounty 50 USDC 🚀', { kind: 'error', message: 'Unknown token "🚀". This deployment accepts USDC or XLM.' }],
+    ['/bounty 1.00000001', { kind: 'error', message: 'Too many decimals in "1.00000001": at most 7 are supported.' }],
+    ['/bounty +5', { kind: 'error', message: 'Invalid amount "+5". Accepted forms: 50, 12.5, .5 or 5.' }],
+    ['/bounty -5', { kind: 'error', message: 'Invalid amount "-5". Accepted forms: 50, 12.5, .5 or 5.' }],
   ])('handles edge case %#', (input, expected) => {
     expect(parseCommand(input)).toEqual(expected);
   });
@@ -172,5 +172,45 @@ describe('checkWalletBalances (readiness)', () => {
     expect(res.hasUsdcTrustline).toBe(true);
     expect(res.ready).toBe(true);
     expect(res.warnings).toHaveLength(0);
+  });
+});;
+
+describe('command quoting, amounts and tokens (#329 #330 #331)', () => {
+  it('ignores quoted replies and fenced code blocks', () => {
+    expect(parseCommand('> /bounty 50 USDC 14d')).toBeNull();
+    expect(parseCommand('> /bounty 50 USDC 14d\njust a reply')).toBeNull();
+    expect(parseCommand('```\n/bounty 50\n```')).toBeNull();
+    expect(parseCommand('text before\n```\n/bounty 50\n```')).toBeNull();
+  });
+  it('still parses a command typed after a quoted line', () => {
+    expect(parseCommand('> /bounty 50 USDC 14d\n/bounty 1')).toMatchObject({ kind: 'fund', amount: 10000000n });
+  });
+  it('accepts decimal amount forms', () => {
+    expect(parseCommand('/bounty .5')).toEqual({ kind: 'fund', amount: 5000000n, token: 'USDC', days: 14 });
+    expect(parseCommand('/bounty 5. XLM')).toEqual({ kind: 'fund', amount: 50000000n, token: 'XLM', days: 14 });
+    expect(parseCommand('/bounty 12.5 USDC 7d')).toEqual({ kind: 'fund', amount: 125000000n, token: 'USDC', days: 7 });
+  });
+  it('rejects more than seven decimals with a specific error', () => {
+    expect(parseCommand('/bounty 0.00000001')).toMatchObject({
+      kind: 'error',
+      message: 'Too many decimals in "0.00000001": at most 7 are supported.',
+    });
+  });
+  it('rejects exponent forms while naming the accepted forms', () => {
+    expect(parseCommand('/bounty 1e3')).toMatchObject({ kind: 'error', message: expect.stringContaining('Accepted forms') });
+  });
+  it('names the unknown token and the supported ones', () => {
+    expect(parseCommand('/bounty 5 eurc')).toMatchObject({
+      kind: 'error',
+      message: 'Unknown token "eurc". This deployment accepts USDC or XLM.',
+    });
+    expect(parseCommand('/bounty 5 DOGE')).toMatchObject({
+      kind: 'error',
+      message: 'Unknown token "DOGE". This deployment accepts USDC or XLM.',
+    });
+  });
+  it('matches tokens case-insensitively', () => {
+    expect(parseCommand('/bounty 5 UsDc')).toMatchObject({ kind: 'fund', token: 'USDC' });
+    expect(parseCommand('/bounty 5 xLm 3d')).toMatchObject({ kind: 'fund', token: 'XLM', days: 3 });
   });
 });
