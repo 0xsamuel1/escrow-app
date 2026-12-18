@@ -16,6 +16,7 @@ import { runPrReview } from '../ai/pipeline.js';
 import { createGithubClient, asPort } from '../github/client.js';
 import type { GithubPort } from '../github/commands.js';
 import { announcePayout, githubIssueCommenter, githubNotifier, handleApplied, refreshBountyCard, retryPendingRejectComments } from '../github/sync.js';
+import { syncFundingIntentComments } from '../github/intent-comments.js';
 import { dispatchWebhook } from './dispatch.js';
 import { reviewProducer, reviewWorker } from './review-queue.js';
 import { webhookWorker } from './queue.js';
@@ -108,6 +109,15 @@ const reminderTimer = setInterval(() => {
     .catch((e) => log('reject comment retry skipped', e instanceof Error ? e.message : String(e)));
 }, 3600e3);
 
+// #91: funding-link comments are rewritten once their link is used, expires or is replaced (#92).
+// Runs every minute and right after a funded event, so a dead link does not stay clickable for long.
+const syncIntentComments = () => {
+  if (!ghClient) return;
+  syncFundingIntentComments({ db, gh: ghClient, webUrl: cfg.WEB_PUBLIC_URL, symbolFor, log })
+    .catch((e) => log('funding comment sync skipped', e instanceof Error ? e.message : String(e)));
+};
+const intentCommentTimer = setInterval(syncIntentComments, 60_000);
+
 // Cooldowns live in Redis (with a TTL), so a deploy or crash does not re-send every active alert.
 const cooldownRedis = new Redis(cfg.REDIS_URL, { maxRetriesPerRequest: null });
 const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, redisCooldown(cooldownRedis));
@@ -145,9 +155,10 @@ w.worker.on('failed', (j, e) => deliveryLog(j?.data.deliveryId ?? j?.data.id)('w
 const githubOnApplied = sync ? handleApplied(sync, cfg.EXPLORER_TX_URL_TEMPLATE, log) : undefined;
 // After commit, purge the web app's cached pages for the bounty (no-op unless REVALIDATE_URL and REVALIDATE_SECRET are set).
 const revalidateTarget = revalidateTargetFromEnv(process.env);
-const onApplied: ((a: AppliedBounty) => void) | undefined = githubOnApplied || revalidateTarget
+const onApplied: ((a: AppliedBounty) => void) | undefined = githubOnApplied || revalidateTarget || ghClient
   ? (a) => {
       githubOnApplied?.(a);
+      if (a.kinds.includes('funded')) syncIntentComments();
       if (revalidateTarget) void notifyWebRevalidate(revalidateTarget, revalidationTagsFor(a.bountyId), { log });
     }
   : undefined;
@@ -162,6 +173,7 @@ for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, () => {
   ac.abort();
   clearInterval(alertTimer);
   clearInterval(reminderTimer);
+  clearInterval(intentCommentTimer);
   const loopTimeout = new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), SHUTDOWN_LOOP_TIMEOUT_MS).unref());
   void Promise.race([loopsDone, loopTimeout]).then((outcome) => {
     if (outcome === 'timeout') log('shutdown: loops did not stop in time, exiting anyway', { timeoutMs: SHUTDOWN_LOOP_TIMEOUT_MS });

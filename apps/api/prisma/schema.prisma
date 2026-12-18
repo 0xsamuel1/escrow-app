@@ -78,9 +78,15 @@ model FundingIntent {
   commentId    BigInt
   expiresAt    DateTime
   usedAt       DateTime?
+  /// When a newer /bounty from the same requester on the same issue replaced this link (#92).
+  supersededAt DateTime?
+  /// Final text the funding comment was edited to: funded | expired | superseded | gone | untracked (#91).
+  /// Null while the comment still shows the live link.
+  commentState String?
   createdAt    DateTime  @default(now())
   submissions  FundingSubmission[]
   @@index([repoId, issueNumber])
+  @@index([commentState])
 }
 
 /// Binds a submitted funding transaction to the intent that authorised it. The indexer uses the
