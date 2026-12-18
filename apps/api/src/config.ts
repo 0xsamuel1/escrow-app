@@ -76,6 +76,8 @@ const schema = z.object({
   RELAYER_SECRET: z.string().regex(/^S[A-Z2-7]{55}$/).optional(),
   RELAYER_MIN_XLM_ALERT: z.coerce.number().default(50),
   ALERT_WEBHOOK_URL: z.string().url().optional(),
+  /** #90: payload shape for ALERT_WEBHOOK_URL. `generic` keeps the original `{ text }` body. */
+  ALERT_WEBHOOK_FORMAT: z.enum(['slack', 'discord', 'generic']).default('generic'),
   /** A payout left SUBMITTED longer than this raises an alert with its bounty and tx hash (#87). */
   ALERT_SUBMITTED_STALE_MINUTES: z.coerce.number().positive().default(10),
   /** A payout that has failed this many times is marked FAILED instead of retrying again (#313). */
