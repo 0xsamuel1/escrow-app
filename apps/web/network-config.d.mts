@@ -22,3 +22,5 @@ export declare const KNOWN_NETWORKS: Record<string, Omit<StellarNetwork, 'name' 
 export declare class NetworkConfigError extends Error {}
 
 export declare function resolveNetwork(env: NetworkEnv): StellarNetwork;
+
+export declare function networkWarnings(network: StellarNetwork): string[];

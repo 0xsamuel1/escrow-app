@@ -140,3 +140,8 @@ export function formatAddress(address: string, startChars = 8, endChars = 4): { 
   if (address.length <= startChars + endChars + 3) return { display: address, full: address };
   return { display: `${address.slice(0, startChars)}…${address.slice(-endChars)}`, full: address };
 }
+
+/** Badge text for an overdue dispute, using the review limit the API reports (#360). */
+export function overdueLabel(reviewHours: number | null | undefined): string {
+  return typeof reviewHours === 'number' && Number.isFinite(reviewHours) && reviewHours > 0 ? `over ${reviewHours} h` : 'overdue';
+}

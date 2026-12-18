@@ -20,6 +20,8 @@ export interface AdminDeps {
   log?: (msg: string, extra?: unknown) => void;
   /** GitHub user ids with admin rights, derived from current config on every request. */
   adminGithubIds: bigint[];
+  /** Hours before a dispute counts as overdue. Defaults to DISPUTE_REVIEW_HOURS; returned by /admin/status for the UI label. */
+  disputeReviewHours?: number;
 }
 
 export const arbiterAddressSchema = z.object({ arbiterAddress: z.string().refine((a) => StrKey.isValidEd25519PublicKey(a)) });
@@ -35,6 +37,7 @@ export const payoutQuerySchema = z.object({ status: z.enum(PAYOUT_STATUSES).defa
 
 export function registerAdmin(app: FastifyInstance, d: AdminDeps, authed: (mutating: boolean) => object) {
   const now = () => (d.now ?? (() => new Date()))();
+  const reviewHours = d.disputeReviewHours ?? DISPUTE_REVIEW_HOURS;
   /** Admin rights are checked server-side on every route; the flag follows config, not the client. */
   const adminOnly = (mutating: boolean) => (mutating ? { ...authed(mutating), ...mutationLimit(30) } : authed(mutating));
   const guard = async (req: FastifyRequest, reply: FastifyReply) => {
@@ -52,7 +55,7 @@ export function registerAdmin(app: FastifyInstance, d: AdminDeps, authed: (mutat
       where: { status: { in: [DisputeStatus.REQUESTED, DisputeStatus.OPENED_ONCHAIN] } }, orderBy: { createdAt: 'asc' },
       include: { bounty: { include: { prs: { include: { pr: { include: { reviews: { take: 1, orderBy: { createdAt: 'desc' } } } } } }, payouts: true, repo: { select: { fullName: true } } } } },
     });
-    return ser(rows.map((r) => ({ ...r, bounty: { ...r.bounty, prs: r.bounty.prs.map((l) => l.pr) }, overdue: now().getTime() - r.createdAt.getTime() > DISPUTE_REVIEW_HOURS * 3600e3 })));
+    return ser(rows.map((r) => ({ ...r, bounty: { ...r.bounty, prs: r.bounty.prs.map((l) => l.pr) }, overdue: now().getTime() - r.createdAt.getTime() > reviewHours * 3600e3 })));
   });
 
   const idOk = (id: string) => /^[a-z0-9]{10,40}$/.test(id);
@@ -139,6 +142,6 @@ export function registerAdmin(app: FastifyInstance, d: AdminDeps, authed: (mutat
       d.db.payout.count({ where: { status: { in: ['PENDING_WALLET', 'AWAITING_MAINTAINER'] } } }),
       d.db.dispute.count({ where: { status: { in: [DisputeStatus.REQUESTED, DisputeStatus.OPENED_ONCHAIN] } } }),
     ]);
-    return { indexerLedger: cursor?.ledger ?? null, indexerUpdatedAt: cursor?.updatedAt ?? null, failedPayouts: failed, waitingPayouts: pending, openDisputes: disputes };
+    return { indexerLedger: cursor?.ledger ?? null, indexerUpdatedAt: cursor?.updatedAt ?? null, failedPayouts: failed, waitingPayouts: pending, openDisputes: disputes, disputeReviewHours: reviewHours };
   });
 }

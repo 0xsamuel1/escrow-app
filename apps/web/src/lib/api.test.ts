@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { daysLeft, explorerTx, money, plural, refundWindow, symbolFor, timeLeftFraction, totals, type TokenInfo } from './api';
+import { daysLeft, explorerTx, money, overdueLabel, plural, refundWindow, symbolFor, timeLeftFraction, totals, type TokenInfo } from './api';
 
 const tokens: TokenInfo[] = [
   { address: 'T6', symbol: 'USD6', decimals: 6 },
@@ -121,6 +121,16 @@ describe('explorerTx', () => {
     vi.stubEnv('NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE', 'https://explorer.example/tx/{hash}');
     expect(explorerTx('abc123')).toBe('https://explorer.example/tx/abc123');
   });
+
+  it('derives the default from the configured network when no template is set (#362)', () => {
+    vi.stubEnv('NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE', '');
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'testnet');
+    expect(explorerTx('abc123')).toBe('https://stellar.expert/explorer/testnet/tx/abc123');
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'public');
+    expect(explorerTx('abc123')).toBe('https://stellar.expert/explorer/public/tx/abc123');
+    vi.stubEnv('NEXT_PUBLIC_STELLAR_NETWORK', 'mainnet');
+    expect(explorerTx('abc123')).toBe('https://stellar.expert/explorer/public/tx/abc123');
+  });
 });
 
 describe('refundWindow', () => {
@@ -129,5 +139,18 @@ describe('refundWindow', () => {
   it('keeps refund unavailable until the deadline grace period ends', () => {
     expect(refundWindow(deadline, 72 * 3600e3, Date.parse('2026-11-04T00:00:00Z'))).toEqual({ open: false, label: 'Refund available in 24h' });
     expect(refundWindow(deadline, 72 * 3600e3, Date.parse('2026-11-05T00:00:00Z')).open).toBe(true);
+  });
+});
+
+describe('overdueLabel (#360)', () => {
+  it('names the review limit the API reports', () => {
+    expect(overdueLabel(36)).toBe('over 36 h');
+    expect(overdueLabel(12)).toBe('over 12 h');
+  });
+
+  it('falls back to a plain label when the limit is missing', () => {
+    expect(overdueLabel(undefined)).toBe('overdue');
+    expect(overdueLabel(null)).toBe('overdue');
+    expect(overdueLabel(0)).toBe('overdue');
   });
 });

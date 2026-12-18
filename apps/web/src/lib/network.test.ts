@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { NetworkConfigError, resolveNetwork } from '../../network-config.mjs';
+import { NetworkConfigError, networkWarnings, resolveNetwork } from '../../network-config.mjs';
 import { explorerTxUrl, horizonAccountPath, networkLabel, networkPassphrase, stellarNetwork } from './network';
 
 afterEach(() => vi.unstubAllEnvs());
@@ -68,5 +68,26 @@ describe('network module (#273, #274)', () => {
   it('looks accounts up through this origin, never Horizon directly', () => {
     expect(horizonAccountPath('GABC')).toBe('/horizon/accounts/GABC');
     expect(horizonAccountPath('../x')).toBe('/horizon/accounts/..%2Fx');
+  });
+});
+
+describe('networkWarnings (#362)', () => {
+  it('has nothing to say about the defaults of either network', () => {
+    expect(networkWarnings(resolveNetwork({ NEXT_PUBLIC_STELLAR_NETWORK: 'testnet' }))).toEqual([]);
+    expect(networkWarnings(resolveNetwork({ NEXT_PUBLIC_STELLAR_NETWORK: 'public' }))).toEqual([]);
+  });
+
+  it('warns when mainnet uses a testnet explorer template', () => {
+    const net = resolveNetwork({ NEXT_PUBLIC_STELLAR_NETWORK: 'public', NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE: 'https://testnet.explorer.example/tx/{hash}' });
+    expect(networkWarnings(net)).toEqual([expect.stringMatching(/looks like a testnet explorer, but the network is public/)]);
+  });
+
+  it('does not warn when testnet uses a testnet explorer template', () => {
+    const net = resolveNetwork({ NEXT_PUBLIC_STELLAR_NETWORK: 'testnet', NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE: 'https://testnet.explorer.example/tx/{hash}' });
+    expect(networkWarnings(net)).toEqual([]);
+  });
+
+  it('still refuses the stellar.expert testnet template on mainnet outright', () => {
+    expect(() => resolveNetwork({ NEXT_PUBLIC_STELLAR_NETWORK: 'public', NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE: 'https://stellar.expert/explorer/testnet/tx/{hash}' })).toThrow(/testnet explorer/);
   });
 });
