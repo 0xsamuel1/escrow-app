@@ -97,6 +97,10 @@ export default function Account() {
     }
     setSubmitted(r.hash);
     setMsg({ ok: true, text: `${kind === 'release' ? 'Release' : 'Refund'} submitted.` });
+    // The transaction has been accepted; refresh both views so the old OPEN
+    // row is not left on screen while the indexer catches up.
+    loadFunded();
+    loadEarnings();
   }
 
   function onConfirm() {
