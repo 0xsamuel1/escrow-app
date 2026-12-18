@@ -72,6 +72,7 @@ const schema = z.object({
   AI_MODEL: z.string().default('claude-sonnet-5-5'),
   AI_MAX_REVIEWS_PER_PR_PER_DAY: z.coerce.number().int().min(1).default(5),
   AI_MAX_REVIEWS_PER_REPO_PER_DAY: z.coerce.number().int().min(1).default(50),
+  AI_MAX_TOKENS_PER_DAY: z.coerce.number().int().min(1).default(500_000),
   EXPLORER_TX_URL_TEMPLATE: z.string().default('https://stellar.expert/explorer/testnet/tx/{hash}'),
   RELAYER_SECRET: z.string().regex(/^S[A-Z2-7]{55}$/).optional(),
   RELAYER_MIN_XLM_ALERT: z.coerce.number().default(50),
