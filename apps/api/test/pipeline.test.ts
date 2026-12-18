@@ -137,6 +137,7 @@ describe('runPrReview', () => {
         flags: [],
         inputTokens: 80,
         outputTokens: 30,
+        createdAt: NOW,
       },
     });
     expect(await runPrReview(deps({ maxTokensPerDay: 100 }), 500n)).toBe('rate_limited');
