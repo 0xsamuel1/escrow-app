@@ -132,6 +132,8 @@ model Bounty {
   fundTx             String
   closeTx            String?
   cardCommentId      BigInt?
+  /// #96: set while one worker posts the card; cleared once cardCommentId is stored.
+  cardPostingAt      DateTime?
   lastEventId        String?
   createdAt          DateTime
   updatedAt          DateTime     @updatedAt
