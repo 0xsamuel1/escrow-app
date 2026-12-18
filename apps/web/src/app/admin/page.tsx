@@ -15,15 +15,28 @@ export default function Admin() {
   const [payouts, setPayouts] = useState<Payout[]>([]);
   const [status, setStatus] = useState<Status | null>(null);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
+  const [loadError, setLoadError] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [form, setForm] = useState<Record<string, { winner: string; bps: string; note: string }>>({});
   const tx = useSignedTransaction({ genericError: 'Something went wrong.' });
 
   const load = useCallback(async () => {
-    const j = (u: string) => fetch(`/api${u}`).then((r) => (r.ok ? r.json() : null));
+    setLoadError(false);
+    const j = async (u: string) => {
+      try {
+        const r = await fetch(`/api${u}`);
+        if (!r.ok) return { error: true, value: null };
+        return { error: false, value: await r.json() };
+      } catch {
+        return { error: true, value: null };
+      }
+    };
     const [d, p, s, config] = await Promise.all([j('/admin/disputes'), j('/admin/payouts?status=FAILED'), j('/admin/status'), j('/config')]);
-    setDisputes(d ?? []); setPayouts(p ?? []); setStatus(s);
-    setTokens(config?.tokens ?? []);
+    setLoadError(d.error || p.error || s.error || config.error);
+    if (!d.error) setDisputes(Array.isArray(d.value) ? d.value as Dispute[] : []);
+    if (!p.error) setPayouts(Array.isArray(p.value) ? p.value as Payout[] : []);
+    if (!s.error) setStatus(s.value as Status);
+    if (!config.error) setTokens((config.value as { tokens?: TokenInfo[] } | null)?.tokens ?? []);
   }, []);
   useEffect(() => { fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then((m) => { setMe(m); if (m?.isAdmin) void load(); }, () => setMe(null)); }, [load]);
 
@@ -70,6 +83,7 @@ export default function Admin() {
   return (
     <>
       <h1>Admin</h1>
+      {loadError && <div className="panel warn-panel"><p className="error" role="alert">Some admin data could not be loaded. The lists below may be incomplete.</p><button type="button" className="ghost" onClick={() => void load()}>Retry</button></div>}
       {status && <p className="muted">Indexer ledger {status.indexerLedger ?? 'n/a'} · {status.openDisputes} open disputes · {status.failedPayouts} failed payouts · {status.waitingPayouts} waiting</p>}
       {msg && <p role="status" className={msg.ok ? 'ok' : 'error'}>{msg.text}</p>}
       <h2>Disputes (oldest first)</h2>
