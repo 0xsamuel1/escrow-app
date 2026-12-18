@@ -89,6 +89,19 @@ describe('parseCommand', () => {
     expect(parseCommand('/bounty')).toEqual({ kind: 'help' });
     expect(parseCommand('/bounty help')).toEqual({ kind: 'help' });
   });
+  // #93
+  it.each([
+    ['/bounty status', { kind: 'status' }],
+    ['/BOUNTY STATUS', { kind: 'status' }],
+    ['  /bounty   status  ', { kind: 'status' }],
+    ['/bounty status\nwhat is going on here?', { kind: 'status' }],
+    ['/bounty status please', { kind: 'error', message: '`/bounty status` takes no arguments.' }],
+  ])('parses %j', (input, expected) => {
+    expect(parseCommand(input)).toEqual(expected);
+  });
+  it('does not treat a quoted /bounty status as a command', () => {
+    expect(parseCommand('> /bounty status')).toBeNull();
+  });
   it.each([
     ['/bounty\t50\tUSDC\t14d', { kind: 'fund', amount: 500000000n, token: 'USDC', days: 14 }],
     ['/bounty 50 USDC 14d\r\nignored text', { kind: 'fund', amount: 500000000n, token: 'USDC', days: 14 }],
@@ -115,7 +128,7 @@ describe('command metadata (#135)', () => {
   it('documents every command the parser accepts, exactly once', () => {
     const kinds = COMMANDS.map((c) => c.kind);
     expect(new Set(kinds).size).toBe(kinds.length);
-    expect([...kinds].sort()).toEqual(['dispute', 'fund', 'help', 'review']);
+    expect([...kinds].sort()).toEqual(['dispute', 'fund', 'help', 'review', 'status']);
   });
 
   it('gives every command an example that parses to that command', () => {

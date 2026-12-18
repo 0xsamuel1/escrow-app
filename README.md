@@ -405,6 +405,7 @@ table no longer matches it.
 | `/bounty <amount> [USDC\|XLM] [<days>d]` e.g. `/bounty 50 USDC 14d` | Fund this issue. The bot replies with a funding link; the token defaults to USDC and the duration to 14 days. | Collaborators with write access, on an issue |
 | `/bounty dispute <reason>` e.g. `/bounty dispute the merged PR does not meet the criteria` | Flag a problem on a bountied issue for a human arbiter. | The bounty maintainer or an author of a linked PR, on an issue |
 | `/bounty review` | Queue a fresh AI review of this pull request against the bounty criteria. | Collaborators with write access, on a pull request |
+| `/bounty status` | Show the bounty on this issue: amount, status, deadline, linked PRs, payout and a link to its page. | Anyone, on an issue |
 | `/bounty help` | List these commands. | Anyone, on an issue or pull request |
 
 ---
