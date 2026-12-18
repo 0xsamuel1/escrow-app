@@ -17,6 +17,7 @@ export interface AlertInputs {
   recordRelayerBalance?: (xlm: number) => Promise<void>;
   indexerLagAlertLedgers?: number;
   lagMonitor?: (lag: number, now: Date) => boolean;
+  submittedStaleMinutes?: number;
 }
 
 const HOUR_MS = 3600e3;

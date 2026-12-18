@@ -31,6 +31,22 @@ test.describe('accessible status and contrast', () => {
         const result = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
         expect(result.violations, `${path}: ${result.violations.map((v) => v.description).join(', ')}`).toEqual([]);
       }
+      await page.goto('/b/1');
+      await page.locator('main').evaluate((main) => {
+        const fixture = document.createElement('div');
+        fixture.className = 'card';
+        fixture.innerHTML = [
+          '<span class="muted">Muted text on a card</span>',
+          '<span class="badge">Default badge</span>',
+          '<span class="badge verdict likely_meets">Likely meets</span>',
+          '<span class="badge verdict partially_meets">Partially meets</span>',
+          '<span class="badge verdict does_not_meet">Does not meet</span>',
+          '<span class="badge verdict needs_human">Needs a human</span>',
+        ].join(' ');
+        main.append(fixture);
+      });
+      const badges = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+      expect(badges.violations, `badge samples: ${badges.violations.map((v) => v.description).join(', ')}`).toEqual([]);
     });
   }
 
@@ -43,6 +59,11 @@ test.describe('accessible status and contrast', () => {
     await page.goto('/');
     const duration = await page.locator('.br-amount').first().evaluate((el) => getComputedStyle(el).transitionDuration);
     expect(duration.split(',').every((part) => parseFloat(part) < 0.001)).toBe(true);
+    const motion = await page.locator('.br-amount').first().evaluate((el) => {
+      const style = getComputedStyle(el);
+      return { animationName: style.animationName, transitionProperty: style.transitionProperty };
+    });
+    expect(motion).toEqual({ animationName: 'none', transitionProperty: 'none' });
   });
 });
 

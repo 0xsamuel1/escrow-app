@@ -8,7 +8,7 @@
   --paper-2: #eeece6;
   --ink: #121210;
   --ink-2: #3b3a36;
-  --muted: #676660;
+  --muted: #5f5e58;
   --line: #e0ddd5;
   --line-strong: #121210;
   --lime: #c9f25d;
@@ -152,9 +152,8 @@ button.ghost { background: transparent; color: var(--ink); border-color: var(--l
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    animation: none !important;
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }
