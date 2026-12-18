@@ -22,6 +22,30 @@ test.describe('accessibility gate', () => {
   }
 });
 
+test.describe('accessible status and contrast', () => {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`status badges and muted text meet AA contrast in ${colorScheme} mode`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme });
+      for (const path of ['/', '/b/1', '/b/4', '/b/5', '/b/6', '/b/7', '/docs']) {
+        await page.goto(path);
+        const result = await new AxeBuilder({ page }).withRules(['color-contrast']).analyze();
+        expect(result.violations, `${path}: ${result.violations.map((v) => v.description).join(', ')}`).toEqual([]);
+      }
+    });
+  }
+
+  test('reduced motion keeps the current step visible without transitions', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/b/1');
+    const current = page.locator('.steps li[aria-current="step"]');
+    await expect(current).toHaveText('In review');
+    await expect(page.locator('.steps li.done')).toHaveCount(2);
+    await page.goto('/');
+    const duration = await page.locator('.br-amount').first().evaluate((el) => getComputedStyle(el).transitionDuration);
+    expect(duration.split(',').every((part) => parseFloat(part) < 0.001)).toBe(true);
+  });
+});
+
 test.describe('public pages', () => {
   test('home lists open bounties, newest first, with amounts and PR counts', async ({ page }) => {
     await page.goto('/');
