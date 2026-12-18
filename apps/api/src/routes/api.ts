@@ -11,6 +11,7 @@ import { mutationLimit as limit } from './limits.js';
 import { registerAdmin, type AdminChain } from './admin.js';
 import type { WebhookDeadLetters } from '../worker/queue.js';
 import { registerFunding, type FundingChain } from './funding.js';
+import { rankBountyPrs } from '../ai/ranking.js';
 import { err, ser, type Authed } from './http.js';
 import { scheduleWalletFollowUp, type RetryOptions } from './wallet-followup.js';
 
@@ -250,6 +251,8 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
       include: { repo: { select: { fullName: true } }, prs: { include: { pr: { include: { reviews: { orderBy: { createdAt: 'desc' }, take: 1 } } } } }, payouts: true },
     });
     if (!b) return err(reply, 404, 'not_found', 'bounty not found');
+    // #97: the same rankPrs ranking the PR comment shows; null for closed, merged or unreviewed PRs
+    const ranks = await rankBountyPrs(d.db, b.id);
     // #327: expose when each review was made and for which commit, plus the
     // PR's current head, so clients can mark a verdict stale after a force push.
     return ser({
@@ -257,6 +260,7 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
       prs: b.prs.map((l) => ({
         ...l.pr,
         headSha: l.pr.headSha,
+        rank: ranks.get(String(l.pr.id)) ?? null,
         reviews: l.pr.reviews.map((r) => ({
           verdict: r.verdict, score: r.score, flags: r.flags, criteria: (r.result as { criteria?: unknown }).criteria ?? undefined,
           summary: (r.result as { summary?: unknown }).summary ?? undefined,
