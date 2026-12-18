@@ -10,9 +10,9 @@ import { CopyButton } from '@/components/CopyButton';
 import { EarningsList, FundedList, loadList, type Earning, type Funded, type ListState } from './account-lists';
 import { ConfirmDialog } from './confirm-dialog';
 import { startAccountLookup, type WalletAccount } from './wallet-account';
+import { signOutOtherSessions, type SessionRow } from './sessions';
 
 interface Me { login: string; wallet: string | null; csrfToken: string }
-interface SessionRow { id: string; createdAt: string; expiresAt: string; ipPrefix: string; userAgent: string; current?: boolean }
 
 export default function Account() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -134,6 +134,23 @@ export default function Account() {
     loadSessions();
   }
 
+  /** #321: end every session except this one, via /auth/logout-all with keepCurrent. */
+  async function signOutOthers() {
+    if (!me) return;
+    setBusy(true); setMsg(null);
+    try {
+      const r = await signOutOtherSessions(me.csrfToken);
+      setMsg(r.ok
+        ? { ok: true, text: r.signedOut === 1 ? 'Signed out 1 other session.' : `Signed out ${r.signedOut} other sessions.` }
+        : { ok: false, text: 'Could not sign out the other sessions. Please try again.' });
+    } catch {
+      setMsg({ ok: false, text: 'Could not sign out the other sessions. Please try again.' });
+    } finally {
+      setBusy(false);
+      loadSessions();
+    }
+  }
+
   async function link() {
     if (!me) return;
     setBusy(true); setMsg(null);
@@ -205,12 +222,15 @@ export default function Account() {
       {me.wallet && <button onClick={unlink} disabled={working}>Unlink wallet</button>}
       {msg && <p role="status" className={msg.ok ? 'ok' : 'error'}>{msg.text}</p>}
       <h2>Sessions</h2>
-      {sessions === null ? <p className="muted">Loading sessions…</p> : sessions.length === 0 ? <p className="muted">No other sessions recorded.</p> : (
+      {sessions === null ? <p className="muted">Loading sessions…</p> : sessions.length === 0 ? <p className="muted">No sessions recorded.</p> : (
         <ul style={{ margin: 0, paddingLeft: '1rem' }}>
           {sessions.map((row) => (
             <li key={row.id} className="muted small">
-              {new Date(row.createdAt).toLocaleString()} · {row.ipPrefix || 'unknown network'} · {row.userAgent ? row.userAgent.slice(0, 60) : 'unknown client'}
-              {row.current ? ' · current session' : (
+              {row.current && <strong>This browser · </strong>}
+              Signed in {new Date(row.createdAt).toLocaleString()}
+              {row.lastSeenAt && <> · last seen {new Date(row.lastSeenAt).toLocaleString()}</>}
+              {' · '}{row.ipPrefix || 'unknown network'} · {row.userAgent ? row.userAgent.slice(0, 60) : 'unknown client'}
+              {!row.current && (
                 <>
                   {' '}
                   <button onClick={() => void revokeSession(row.id)} disabled={working}>Revoke</button>
@@ -219,6 +239,9 @@ export default function Account() {
             </li>
           ))}
         </ul>
+      )}
+      {sessions && sessions.some((row) => !row.current) && (
+        <button onClick={() => void signOutOthers()} disabled={working}>Sign out everywhere else</button>
       )}
       <h2>Funded bounties</h2>
       <FundedList state={funded} tokens={tokens} busy={working} onRetry={loadFunded} onAction={(id, kind) => setConfirm({ id, kind })} />

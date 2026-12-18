@@ -35,6 +35,7 @@ const payoutDeps = {
 
 const app = await buildServer(cfg, store, {
   db, csrfSecret: cfg.CSRF_SECRET,
+  webhooks: producer,
   adminGithubIds: (cfg.ADMIN_GITHUB_IDS ?? '').split(',').filter(Boolean).map(BigInt),
   onWalletLinked: (githubId) => onWalletLinked(payoutDeps, githubId),
   commenter: gh ? githubIssueCommenter({ db, gh }) : { comment: async () => { throw new Error('GitHub App is not configured'); } },

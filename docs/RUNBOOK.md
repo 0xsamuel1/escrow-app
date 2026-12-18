@@ -50,6 +50,16 @@ The API reads counters written by the worker to a Redis hash (`skillescrow:metri
    - Query `SELECT count(*) FROM "WebhookDelivery" WHERE "processedAt" IS NULL OR error IS NOT NULL;` to verify no backlog remains.
    - Confirm `GET /health` returns HTTP `200` and newly added installations/repos appear in the `Installation` and `Repo` tables.
 
+## Failed webhook jobs (dead-letter list, #317)
+A delivery that GitHub sent successfully (HTTP 202) but whose worker job failed is **not** shown as failed in GitHub's Recent Deliveries, and GitHub redelivery does nothing for it: `WebhookDelivery` already holds its id, so the API answers it as a duplicate. Replay it from the queue instead.
+
+- **What it is:** each job gets 5 attempts with exponential backoff (2 s base). A job lands in BullMQ's failed set only after all 5 fail. The newest 5000 are kept (`removeOnFail`), and `skillescrow_queue_jobs{queue="webhooks",state="failed"}` counts them.
+- **List them:** `GET /admin/webhooks/failed?limit=100` (admin session; `limit` 1–500, default 100, newest first). Each entry has `deliveryId` (GitHub's `X-GitHub-Delivery`, also the job id), `event`, `error` (the last failure), `attemptsMade` and `failedAt`.
+- **Replay one:** fix the cause first (GitHub App credentials, a DB migration, a code bug), then `POST /admin/webhooks/failed/<deliveryId>/retry` with the admin session and `x-csrf-token`. The job goes back to waiting under the same id with a fresh 5-attempt budget, so it cannot be queued twice. Every retry is written to `AuditLog` as `webhook.retry`. Responses: `404` unknown id (it may have aged out of the 5000), `409` the job is not in the failed list (it is already waiting, running or done), `503` no queue configured.
+- A replay is the same as one more automatic attempt: the worker already re-runs a job up to 5 times, so a job that partly ran before failing gets no treatment it would not have had anyway.
+
+The webhook route also rejects a request without an `X-Hub-Signature-256: sha256=…` header before reading its body (#318), and returns `413` for bodies above 25 MB, GitHub's own payload cap. GitHub's `ping` event (sent on install and from **Redeliver**) is answered `200 {"pong":true}` without being stored or queued (#319), so it never appears in the job metrics.
+
 ## Rotating the relayer key
 1. **Drain in-flight `SUBMITTED` payouts first:**
    - Check for in-flight submissions: `SELECT id, "bountyId", "txHash" FROM "Payout" WHERE status = 'SUBMITTED';`.

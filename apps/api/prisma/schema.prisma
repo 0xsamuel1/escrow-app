@@ -30,6 +30,8 @@ model Session {
   // #320: coarse login context shown on the sessions screen.
   ipPrefix  String   @default("")
   userAgent String   @default("")
+  // #321: refreshed at most every SESSION_SEEN_INTERVAL while the session is used.
+  lastSeenAt DateTime @default(now())
   @@index([userId])
 }
 
