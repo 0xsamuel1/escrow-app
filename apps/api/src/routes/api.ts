@@ -3,12 +3,13 @@ import { z } from 'zod';
 import { net } from '@skillescrow/shared';
 import { createChallenge, unlinkWallet, verifyChallenge, WalletError } from '../auth/wallet.js';
 import type { IssueCommenter } from '../ops/reminders.js';
-import { COOKIE, csrfToken, csrfValid, destroySession, destroyAllSessions, destroyUserSession, getSessionUser, listUserSessions, renewSessionIfNeeded } from '../auth/session.js';
+import { COOKIE, csrfToken, csrfValid, destroySession, destroyAllSessions, destroyUserSession, getSessionUser, listUserSessions, renewSessionIfNeeded, storedSessionId } from '../auth/session.js';
 import { parseCookies } from '../auth/cookies.js';
 import { clearSessionCookie, clearStateCookie, finishLogin, LoginError, OAUTH_COOKIE, sessionCookie, startLogin, stateCookie, type LoginDeps } from '../auth/github-login.js';
 import type { Db } from '../db.js';
 import { mutationLimit as limit } from './limits.js';
 import { registerAdmin, type AdminChain } from './admin.js';
+import type { WebhookDeadLetters } from '../worker/queue.js';
 import { registerFunding, type FundingChain } from './funding.js';
 import { err, ser, type Authed } from './http.js';
 import { scheduleWalletFollowUp, type RetryOptions } from './wallet-followup.js';
@@ -32,9 +33,12 @@ export interface ApiDeps {
   login?: LoginDeps;
   /** posts admin dispute decisions back to the issue; failures are retried by the worker */
   commenter?: IssueCommenter;
+  /** failed webhook jobs for /admin/webhooks/failed (#317) */
+  webhooks?: WebhookDeadLetters;
 }
 
 export const walletBodySchema = z.object({ address: z.string() });
+export const logoutAllBodySchema = z.object({ keepCurrent: z.boolean().default(false) });
 export const verifyBodySchema = z.object({ challengeId: z.string(), signature: z.string() });
 export const listQuerySchema = z.object({
   status: z.enum(['OPEN', 'RELEASED', 'REFUNDED', 'DISPUTED', 'RESOLVED', 'ALL']).optional(),
@@ -96,15 +100,24 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
     return reply.header('set-cookie', clearSessionCookie(secure)).send({ ok: true });
   });
 
+  // #321: { "keepCurrent": true } signs out every other browser and keeps this one signed in.
   app.post('/auth/logout-all', authed(true), async (req, reply) => {
-    await destroyAllSessions(d.db, (req as Authed).user!.id);
+    const body = logoutAllBodySchema.safeParse(req.body ?? {});
+    if (!body.success) return err(reply, 400, 'bad_request', 'keepCurrent must be a boolean');
+    const r = req as Authed;
+    if (body.data.keepCurrent) {
+      const removed = await destroyAllSessions(d.db, r.user!.id, r.sessionId!);
+      return { ok: true, signedOut: removed.count };
+    }
+    await destroyAllSessions(d.db, r.user!.id);
     return reply.header('set-cookie', clearSessionCookie(secure)).send({ ok: true });
   });
   // #320: a user can audit their own logins (coarse IP prefix plus user agent)
   // and revoke a single suspicious session without signing out everywhere.
   app.get('/auth/sessions', authed(false), async (req) => {
     const u = (req as Authed).user!;
-    const current = (req as Authed).sessionId!;
+    // rows carry the stored (hashed) id, so compare against the hash of this request's cookie
+    const current = storedSessionId((req as Authed).sessionId!);
     const rows = await listUserSessions(d.db, u.id);
     return ser(rows.map((r) => ({ ...r, current: r.id === current })));
   });
@@ -179,7 +192,7 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
 
   if (d.chain) {
     registerFunding(app, { db: d.db, chain: d.chain }, authed);
-    registerAdmin(app, { db: d.db, chain: d.chain, commenter: d.commenter, adminGithubIds: d.adminGithubIds ?? [] }, authed);
+    registerAdmin(app, { db: d.db, chain: d.chain, commenter: d.commenter, adminGithubIds: d.adminGithubIds ?? [], webhooks: d.webhooks }, authed);
   }
 
   // ---- public reads ----
