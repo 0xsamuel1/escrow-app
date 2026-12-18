@@ -35,6 +35,7 @@ Metrics exposed:
 - `skillescrow_webhook_jobs_total{result=...}` (counter): worker attempts classified as success, ignored, or error.
 - `skillescrow_ai_reviews_total{outcome=...}` (counter): review worker outcomes (`reviewed`, `cached`, `draft`, `closed`, `rate_limited`, `no_bounty`, `no_pr`, or `error`).
 - `skillescrow_ai_review_verdicts{verdict=...}` (gauge): persisted review verdict distribution.
+- `skillescrow_relayer_xlm_balance` (gauge, #314): XLM balance of the relayer account, as last read by the worker's alert pass (once a minute). The worker stores it in the same Redis hash (field `gauge:relayer_xlm_balance`); the sample is absent until a balance has been read, and keeps its last value if the worker stops or Horizon cannot be reached, so alert on its trend together with worker health. `RELAYER_MIN_XLM_ALERT` still raises the built-in alert; use this gauge to graph consumption or set your own thresholds, for example `skillescrow_relayer_xlm_balance < 100` or `predict_linear(skillescrow_relayer_xlm_balance[6h], 24 * 3600) < 50`.
 
 The API reads counters written by the worker to a Redis hash (`skillescrow:metrics:jobs:v1`). Counters start at zero when this feature is deployed; a Redis flush/restore without persistence resets them, and Prometheus treats that as a counter reset. Retries count as **attempts**, not distinct deliveries. DB gauges persist across restarts. Scrapes fail with HTTP 503 when DB, Redis, or the Stellar RPC cannot be queried, rather than returning a misleading partial snapshot. Metrics labels use fixed enums only: no wallets, PR numbers, tx hashes, or other high-cardinality values are exported.
 
@@ -74,6 +75,12 @@ The API reads counters written by the worker to a Redis hash (`skillescrow:metri
 - **Likely causes:** Expired/invalid transaction, RPC outage, relayer sequence mismatch, or contract rejection.
 - **First actions:** Inspect `lastError` and `txHash` in `/admin` or the `Payout` table. Confirm on-chain whether `txHash` already landed; only retry if absent on-chain.
 - **When to escalate:** If multiple payouts fail with contract errors (`InvalidStatus`, authorization errors) or repeated RPC errors.
+
+### <a id="alert-payout-gave-up"></a>`Payout for bounty <id> stopped retrying: gave up after <N> attempts: <last error>`
+- **What it means:** The relayer failed this payout `PAYOUT_MAX_ATTEMPTS` times (default 12) with errors that looked transient, so it marked the payout `FAILED` with the last error instead of retrying every five minutes forever (#313). It also counts towards the `payout(s) FAILED` alert.
+- **Likely causes:** A long RPC or Horizon outage, a relayer sequence or fee problem, or an error that is permanent but not recognised as a contract rejection.
+- **First actions:** Read the last error. If the payout has a `txHash`, confirm on chain whether it landed (`/admin` will not retry it). Otherwise, once the cause is fixed, retry it from `/admin`, which re-queues it with its attempt count reset.
+- **When to escalate:** Several payouts giving up with the same error, or any error that suggests the relayer key or contract configuration is wrong.
 
 ### <a id="alert-indexer-lag"></a>`Indexer is <N> ledgers behind`
 - **What it means:** `latestLedger - IndexerCursor.ledger > 60` (~5 minutes behind chain tip).

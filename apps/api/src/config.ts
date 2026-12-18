@@ -78,6 +78,12 @@ const schema = z.object({
   ALERT_WEBHOOK_URL: z.string().url().optional(),
   /** A payout left SUBMITTED longer than this raises an alert with its bounty and tx hash (#87). */
   ALERT_SUBMITTED_STALE_MINUTES: z.coerce.number().positive().default(10),
+  /** A payout that has failed this many times is marked FAILED instead of retrying again (#313). */
+  PAYOUT_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(12),
+  /** Horizon server used to check that a winner can hold the payout token before the relayer submits (#315). */
+  STELLAR_HORIZON_URL: z.string().url().default('https://horizon-testnet.stellar.org'),
+  /** Issuer of the classic USDC asset behind TOKEN_USDC_CONTRACT_ID. When set, a USDC trustline to another issuer does not count. */
+  USDC_ISSUER: z.string().regex(/^G[A-Z2-7]{55}$/).optional(),
   TOKEN_USDC_CONTRACT_ID: z.string().default(''),
   TOKEN_XLM_CONTRACT_ID: z.string().default(''),
   // Behind Render/Vercel/any proxy, req.ip is the proxy unless told how many hops (or which CIDRs) to trust.
@@ -111,4 +117,48 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(`Invalid environment:\n${lines.join('\n')}`);
   }
   return r.data;
+}
+
+const DAY_SECS = 86_400n;
+
+/** The contract reads the `/bounty` command handler needs (#316). */
+export interface ContractLimitsReader {
+  getConfig(): Promise<{ min_duration_secs: bigint; max_duration_secs: bigint }>;
+  getTokenLimits(token: string): Promise<{ min_amount: bigint; max_amount: bigint } | null>;
+}
+
+export interface CommandLimits {
+  minDays: number;
+  maxDays: number;
+  tokens: Record<'USDC' | 'XLM', { address: string; min: bigint; max: bigint }>;
+}
+
+/**
+ * Reads the per-token amount limits (get_token) and duration bounds (get_config) from the deployed
+ * contract, so the command handler accepts exactly what the contract will. Called once at worker
+ * startup and kept for the life of the process. Throws when any value cannot be read, so a
+ * misconfigured worker stops at startup instead of quoting the wrong limits.
+ */
+export async function loadCommandLimits(chain: ContractLimitsReader, addresses: Record<'USDC' | 'XLM', string>): Promise<CommandLimits> {
+  const read = async <T>(what: string, f: () => Promise<T>): Promise<T> => {
+    try { return await f(); } catch (e) {
+      throw new Error(`cannot read ${what} from the bounty contract: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+  const tokenLimits = async (symbol: 'USDC' | 'XLM') => {
+    const address = addresses[symbol];
+    if (!address) throw new Error(`TOKEN_${symbol}_CONTRACT_ID is not set, so its limits cannot be read from the bounty contract`);
+    const l = await read(`get_token(${symbol})`, () => chain.getTokenLimits(address));
+    if (!l) throw new Error(`the bounty contract does not allow ${symbol} (${address}); get_token returned nothing`);
+    if (l.min_amount <= 0n || l.max_amount < l.min_amount) throw new Error(`the bounty contract returned invalid ${symbol} limits (${l.min_amount}..${l.max_amount})`);
+    return { address, min: l.min_amount, max: l.max_amount };
+  };
+  const config = await read('get_config', () => chain.getConfig());
+  // the handler works in whole days: round inwards so every accepted value is valid on chain
+  const minSecs = BigInt(config.min_duration_secs);
+  const maxSecs = BigInt(config.max_duration_secs);
+  const minDays = Number((minSecs + DAY_SECS - 1n) / DAY_SECS) || 1;
+  const maxDays = Number(maxSecs / DAY_SECS);
+  if (maxDays < minDays) throw new Error(`the bounty contract's duration bounds (${minSecs}..${maxSecs} s) do not contain a whole number of days`);
+  return { minDays, maxDays, tokens: { USDC: await tokenLimits('USDC'), XLM: await tokenLimits('XLM') } };
 }

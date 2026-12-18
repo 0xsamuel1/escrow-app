@@ -377,7 +377,7 @@ Each group is optional. Leave it unset and that feature stays off.
 | Group | Variables | Effect when set |
 |---|---|---|
 | **GitHub App** | `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Bot comments, labels, PR tracking, GitHub sign-in. **All five or none** — a partial set is rejected. |
-| **Relayer** | `RELAYER_SECRET`, `RELAYER_MIN_XLM_ALERT` | Automatic release on merge. **Refused outright on mainnet** — use a KMS signer there. |
+| **Relayer** | `RELAYER_SECRET`, `RELAYER_MIN_XLM_ALERT`, `PAYOUT_MAX_ATTEMPTS`, `STELLAR_HORIZON_URL`, `USDC_ISSUER` | Automatic release on merge. **Refused outright on mainnet** — use a KMS signer there. A payout is marked `FAILED` after `PAYOUT_MAX_ATTEMPTS` (default 12) failed attempts; a winner without a USDC trustline (checked on `STELLAR_HORIZON_URL`, issuer `USDC_ISSUER` when set) is put back to `PENDING_WALLET` instead of submitted. |
 | **AI review** | `ANTHROPIC_API_KEY`, `AI_MODEL`, `AI_MAX_REVIEWS_PER_PR_PER_DAY`, `AI_MAX_REVIEWS_PER_REPO_PER_DAY` | Advisory PR reviews, capped per PR and per repo per day. |
 | **Proxy** | `TRUST_PROXY` | Behind Render/Vercel/nginx, set the number of proxy hops (e.g. `1`) or a comma-separated list of proxy IPs/CIDRs so rate limits apply per real client IP instead of per proxy. Unset by default (no proxy trusted); `true` and `/0` ranges are rejected. |
 | **Admin** | `ADMIN_GITHUB_IDS` | Comma-separated GitHub user ids that get `/admin`. Re-applied on every login. |

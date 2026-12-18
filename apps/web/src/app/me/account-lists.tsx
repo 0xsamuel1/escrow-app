@@ -6,7 +6,7 @@ export interface Funded {
   deadline: string; winnerAddress?: string | null;
   payouts?: { winnerAddress: string | null }[];
 }
-export interface Earning { id: string; status: string; prNumber: number; txHash: string | null; bounty: { issueTitle: string; amount: string; token: string; feeBps: number } }
+export interface Earning { id: string; status: string; prNumber: number; txHash: string | null; lastError?: string | null; bounty: { issueTitle: string; amount: string; token: string; feeBps: number } }
 
 /** A list on the Account page: still loading, loaded (possibly empty), or failed to load. */
 export type ListState<T> = { kind: 'loading' } | { kind: 'ok'; items: T[] } | { kind: 'error' };
@@ -80,6 +80,8 @@ export function EarningsList({ state, tokens, onRetry }: { state: ListState<Earn
         <div className="card" key={e.id}>
           <div className="row"><span>{e.bounty.issueTitle || `PR #${e.prNumber}`}</span><span className="badge">{e.status}</span></div>
           <p className="muted amount">{money(e.bounty.amount, e.bounty.token, tokens)} · fee {(e.bounty.feeBps / 100).toFixed(2)}%</p>
+          {/* #315: why a payout is waiting on the contributor's wallet (for example a missing USDC trustline) */}
+          {e.status === 'PENDING_WALLET' && e.lastError && <p className="error" role="status">{e.lastError}</p>}
           {e.txHash && <a className="mono" href={explorerTx(e.txHash)} rel="noreferrer noopener">View payout transaction ↗</a>}
         </div>
       ))}
