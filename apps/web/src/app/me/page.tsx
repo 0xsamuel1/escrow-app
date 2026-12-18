@@ -1,5 +1,6 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { checkWalletBalances, type PayoutToken } from '@skillescrow/shared/src/readiness';
 import { errorText } from '@/lib/errors';
 import { connect, signLinkMessage, signTx, WalletUxError } from '@/lib/wallet';
 import { explorerTx, formatAddress, money, refundWindow, type TokenInfo } from '@/lib/api';
@@ -13,7 +14,6 @@ interface Earning {
   bounty?: { token: string; amount: string; feeBps: number; issueTitle?: string };
 }
 interface Me { login: string; wallet: string | null; csrfToken: string }
-const PASSPHRASE = process.env.NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE ?? 'Test SDF Network ; September 2015';
 
 export default function Account() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
@@ -29,11 +29,44 @@ export default function Account() {
     fetch('/api/me/funded').then((r) => (r.ok ? r.json() : [])).then(setFunded, () => setFunded([]));
     fetch('/api/me/earnings').then((r) => (r.ok ? r.json() : [])).then(setEarnings, () => setEarnings([]));
     fetch('/api/config').then((r) => (r.ok ? r.json() : null)).then((c) => setTokens(c?.tokens ?? []), () => setTokens([]));
-  }, []);
+  }, [loadFunded, loadEarnings, loadSessions]);
 
   /** Maintainer and winner actions: the API builds the transaction, Freighter signs it, the API relays it. */
   async function act(id: string, kind: 'release' | 'refund' | 'claim') {
     if (!me?.wallet) return;
+    const wallet = me.wallet;
+    setMsg(null);
+    const r = await tx.run({
+      csrfToken: me.csrfToken,
+      buildUrl: `/api/bounties/${id}/${kind}/build`,
+      verifyAddress: (address) => {
+        if (address !== wallet) throw new WalletUxError(errorText('not_maintainer', 'Wrong wallet.'));
+      },
+    });
+    if (!r.ok) {
+      setMsg({ ok: false, text: r.error });
+      return;
+    }
+    setSubmitted(r.hash);
+    setMsg({ ok: true, text: `${kind === 'release' ? 'Release' : 'Refund'} submitted.` });
+    // The transaction has been accepted; refresh both views so the old OPEN
+    // row is not left on screen while the indexer catches up.
+    loadFunded();
+    loadEarnings();
+  }
+
+  function onConfirm() {
+    if (!confirm) return;
+    const { id, kind } = confirm;
+    setConfirm(null);
+    void act(id, kind);
+  }
+
+  /** #322: remove a wrongly linked wallet; pending payouts simply wait for a new link. */
+  async function unlink() {
+    if (!me) return;
+    const ok = window.confirm('Unlink this wallet? Payouts waiting for it will stay pending until you link another wallet.');
+    if (!ok) return;
     setBusy(true); setMsg(null);
     try {
       const address = await connect(PASSPHRASE);
@@ -55,16 +88,41 @@ export default function Account() {
     } finally { setBusy(false); }
   }
 
+  /** #320: revoke one other session of this account. */
+  async function revokeSession(id: string) {
+    if (!me) return;
+    const r = await fetch(`/api/auth/sessions/${id}`, { method: 'DELETE', headers: { 'x-csrf-token': me.csrfToken } });
+    setMsg({ ok: r.ok, text: r.ok ? 'Session revoked.' : 'Could not revoke that session.' });
+    loadSessions();
+  }
+
+  /** #321: end every session except this one, via /auth/logout-all with keepCurrent. */
+  async function signOutOthers() {
+    if (!me) return;
+    setBusy(true); setMsg(null);
+    try {
+      const r = await signOutOtherSessions(me.csrfToken);
+      setMsg(r.ok
+        ? { ok: true, text: r.signedOut === 1 ? 'Signed out 1 other session.' : `Signed out ${r.signedOut} other sessions.` }
+        : { ok: false, text: 'Could not sign out the other sessions. Please try again.' });
+    } catch {
+      setMsg({ ok: false, text: 'Could not sign out the other sessions. Please try again.' });
+    } finally {
+      setBusy(false);
+      loadSessions();
+    }
+  }
+
   async function link() {
     if (!me) return;
     setBusy(true); setMsg(null);
     try {
-      const address = await connect(PASSPHRASE);
+      const address = await connect(networkPassphrase());
       const h = { 'content-type': 'application/json', 'x-csrf-token': me.csrfToken };
       const c = await fetch('/api/wallet/challenge', { method: 'POST', headers: h, body: JSON.stringify({ address }) });
       const cj = await c.json();
       if (!c.ok) throw new WalletUxError(cj.error?.message ?? 'Could not start linking.');
-      const signature = await signLinkMessage(cj.message, address, PASSPHRASE);
+      const signature = await signLinkMessage(cj.message, address, networkPassphrase());
       const v = await fetch('/api/wallet/verify', { method: 'POST', headers: h, body: JSON.stringify({ challengeId: cj.challengeId, signature }) });
       const vj = await v.json();
       if (!v.ok) throw new WalletUxError(vj.error?.message ?? 'Verification failed.');
@@ -90,8 +148,40 @@ export default function Account() {
       <p className="eyebrow" style={{ marginTop: '2.5rem' }}>Account</p>
       <h1>{me.login}</h1>
       <h2>Wallet</h2>
-      {me.wallet ? <p>Linked: <code data-address={me.wallet} title={me.wallet}>{formatAddress(me.wallet).display}</code></p> : <p className="muted">No wallet linked. Link one to be paid when your PR is merged.</p>}
-      <button onClick={link} disabled={busy}>{busy ? 'Waiting for Freighter…' : me.wallet ? 'Change wallet' : 'Link wallet'}</button>
+      {me.wallet ? (
+        <>
+          <p>Linked: <code data-address={me.wallet} title={me.wallet}>{formatAddress(me.wallet).display}</code><CopyButton value={me.wallet} label="wallet address" /></p>
+          {checkingReadiness && <p className="muted" role="status" aria-live="polite">Checking payout readiness…</p>}
+          {readiness && (
+            <div className={`panel ${readiness.ready ? 'ok-panel' : 'warn-panel'}`} style={{ marginBottom: '1rem' }}>
+              <p style={{ margin: 0 }}>
+                <strong>Payout Readiness</strong>
+              </p>
+              {readiness.tokens.map((t) => (
+                <p key={t.token} style={{ margin: '0.25rem 0 0' }}>
+                  {t.token}:{' '}
+                  {t.ready ? (
+                    <span className="badge">Ready for {t.token} payouts</span>
+                  ) : (
+                    <span className="badge" style={{ color: 'var(--red, #e53e3e)' }}>Setup needed</span>
+                  )}
+                </p>
+              ))}
+              {readiness.warnings.length > 0 && (
+                <ul style={{ margin: '0.5rem 0 0 1rem', padding: 0 }}>
+                  {readiness.warnings.map((w, idx) => (
+                    <li key={idx} className="muted small">{w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </>
+      ) : (
+        <p className="muted">No wallet linked. Link one to be paid when your PR is merged.</p>
+      )}
+      <button onClick={link} disabled={working}>{busy ? 'Waiting for Freighter…' : me.wallet ? 'Change wallet' : 'Link wallet'}</button>
+      {me.wallet && <button onClick={unlink} disabled={working}>Unlink wallet</button>}
       {msg && <p role="status" className={msg.ok ? 'ok' : 'error'}>{msg.text}</p>}
       <h2>Claimable payouts</h2>
       {claimable.length === 0 ? <p className="muted">No claimable payouts waiting.</p> : claimable.map((e) => (

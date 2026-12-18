@@ -2,14 +2,20 @@ import { PullRequestState } from '@prisma/client';
 import type { Db } from '../db.js';
 import { onMerge, type PayoutDeps } from '../payouts/payout.js';
 
-const KEYWORD = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/gi;
+// A closing keyword followed by one of the references GitHub accepts (#94):
+//   #N | owner/repo#N | https://github.com/owner/repo/issues/N
+// Groups: 1 = repo and 2 = number of the URL form; 3 = optional repo and 4 = number of the short forms.
+// Only `/issues/` URLs count: GitHub does not close anything for a `/pull/N` URL.
+const KEYWORD =
+  /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(?:https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)|(?:([\w.-]+\/[\w.-]+))?#(\d+))\b/gi;
 
 /** Issue numbers a PR body closes in the given repo (GitHub closing keywords; cross-repo refs ignored). */
 export function parseClosingRefs(body: string | null | undefined, repoFullName: string): number[] {
   const out = new Set<number>();
   for (const m of (body ?? '').matchAll(KEYWORD)) {
-    if (m[1] && m[1].toLowerCase() !== repoFullName.toLowerCase()) continue;
-    out.add(Number(m[2]));
+    const repo = m[1] ?? m[3];
+    if (repo && repo.toLowerCase() !== repoFullName.toLowerCase()) continue;
+    out.add(Number(m[2] ?? m[4]));
   }
   return [...out].sort((a, b) => a - b);
 }

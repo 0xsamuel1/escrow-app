@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { DisputeStatus } from '@prisma/client';
 import type { Db } from '../db.js';
 import { DISPUTE_REVIEW_HOURS } from '../disputes.js';
+import { GAVE_UP_PREFIX } from '../payouts/payout.js';
 
 export interface AlertInputs {
   db: Db;
@@ -10,6 +11,10 @@ export interface AlertInputs {
   minRelayerXlm: number;
   /** latest ledger on the network, to measure indexer lag */
   latestLedger?: number;
+  /** A SUBMITTED payout older than this many minutes is alerted (#87). Default 10. */
+  submittedStaleMinutes?: number;
+  /** #314: called with the relayer balance on every pass, so the metrics gauge tracks it. Best effort. */
+  recordRelayerBalance?: (xlm: number) => Promise<void>;
 }
 
 const HOUR_MS = 3600e3;
@@ -20,11 +25,25 @@ const RUNBOOK_URL = 'docs/RUNBOOK.md';
 export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   const now = (a.now ?? (() => new Date()))();
   const out: string[] = [];
+  if (a.relayerBalanceXlm !== undefined && a.recordRelayerBalance) {
+    await a.recordRelayerBalance(a.relayerBalanceXlm).catch(() => { /* metrics are best effort */ });
+  }
   if (a.relayerBalanceXlm !== undefined && a.relayerBalanceXlm < a.minRelayerXlm) {
     out.push(`Relayer balance low: ${a.relayerBalanceXlm.toFixed(2)} XLM (alert below ${a.minRelayerXlm}) — see ${RUNBOOK_URL}#alert-relayer-balance-low`);
   }
   const failed = await a.db.payout.count({ where: { status: 'FAILED' } });
   if (failed > 0) out.push(`${failed} payout(s) FAILED and need attention — see ${RUNBOOK_URL}#alert-payouts-failed`);
+
+  // #313: payouts the relayer stopped retrying after PAYOUT_MAX_ATTEMPTS, each with its last error
+  const gaveUp = await a.db.payout.findMany({
+    where: { status: 'FAILED', lastError: { startsWith: GAVE_UP_PREFIX } },
+    select: { bountyId: true, lastError: true },
+    orderBy: { updatedAt: 'desc' },
+    take: 20,
+  });
+  for (const p of gaveUp) {
+    out.push(`Payout for bounty ${p.bountyId} stopped retrying: ${p.lastError} — see ${RUNBOOK_URL}#alert-payout-gave-up`);
+  }
 
   const cursor = await a.db.indexerCursor.findUnique({ where: { id: 'bounty_escrow' } });
   if (a.latestLedger !== undefined && cursor && a.latestLedger - cursor.ledger > 60) {
@@ -33,6 +52,17 @@ export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   }
   const stale = await a.db.dispute.count({ where: { status: { in: [DisputeStatus.REQUESTED, DisputeStatus.OPENED_ONCHAIN] }, createdAt: { lt: new Date(now.getTime() - DISPUTE_REVIEW_HOURS * HOUR_MS) } } });
   if (stale > 0) out.push(`${stale} dispute(s) older than ${DISPUTE_REVIEW_HOURS} h — see ${RUNBOOK_URL}#alert-disputes-overdue`);
+
+  // Payouts submitted to the network that never settled: the tx is probably stuck or dropped (#87).
+  const staleMinutes = a.submittedStaleMinutes ?? 10;
+  const stuck = await a.db.payout.findMany({
+    where: { status: 'SUBMITTED', updatedAt: { lt: new Date(now.getTime() - staleMinutes * 60_000) } },
+    select: { bountyId: true, txHash: true },
+    orderBy: { updatedAt: 'asc' },
+  });
+  for (const p of stuck) {
+    out.push(`Payout for bounty ${p.bountyId} has been SUBMITTED for over ${staleMinutes} min without settling (tx ${p.txHash ?? 'unknown'}) — see ${RUNBOOK_URL}#alert-payouts-stuck-submitted`);
+  }
 
   // merged-but-unpaid PRs whose refund window opens within 72 h: the arbiter may need to act
   const risky = await a.db.payout.findMany({
@@ -43,8 +73,12 @@ export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   return out;
 }
 
-/** Sends alerts to the webhook, at most once per message per cooldown. */
-export function alertSender(url: string | undefined, log: (m: string, x?: unknown) => void, cooldownMs = HOUR_MS, fetchImpl: typeof fetch = fetch) {
+/** Shared cooldown contract used by in-memory and Redis alert stores. */
+export interface AlertCooldownStore {
+  claim(message: string, now: number, cooldownMs: number): Promise<boolean>;
+}
+export const ALERT_COOLDOWN_MS = HOUR_MS;
+export function memoryCooldown(): AlertCooldownStore {
   const sent = new Map<string, number>();
   return {
     async claim(message, now, cooldownMs) {
@@ -81,7 +115,7 @@ export function redisCooldown(redis: RedisCooldownClient): AlertCooldownStore {
 export function alertSender(
   url: string | undefined,
   log: (m: string, x?: unknown) => void,
-  cooldownMs = HOURS,
+  cooldownMs = ALERT_COOLDOWN_MS,
   fetchImpl: typeof fetch = fetch,
   store: AlertCooldownStore = memoryCooldown(),
 ) {

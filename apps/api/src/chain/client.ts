@@ -11,6 +11,13 @@ export interface ChainConfig {
   contractId: string;
 }
 
+export async function assertRpcNetworkPassphrase(server: Pick<rpc.Server, 'getNetwork'>, expected: string): Promise<void> {
+  const network = await server.getNetwork();
+  if (network.passphrase !== expected) {
+    throw new Error(`Stellar network passphrase mismatch: configured ${JSON.stringify(expected)}, RPC reports ${JSON.stringify(network.passphrase)}`);
+  }
+}
+
 const SUBMIT_RETRY_ATTEMPTS = 3;
 const SUBMIT_RETRY_DELAY_MS = 500;
 
@@ -152,5 +159,38 @@ export function createChain(cfg: ChainConfig, serverOverride?: rpc.Server) {
         delay = Math.min(delay * 1.5, 4000);
       }
     },
+  };
+}
+
+export interface TrustlineCheckConfig {
+  /** Horizon base URL, e.g. https://horizon-testnet.stellar.org */
+  horizonUrl: string;
+  /** contract id of the USDC Stellar Asset Contract (TOKEN_USDC_CONTRACT_ID); payouts in it need a trustline */
+  usdcToken: string;
+  /** expected USDC issuer; when set, a USDC trustline to another issuer does not count */
+  usdcIssuer?: string;
+  fetchImpl?: typeof fetch;
+}
+
+/** Reasons a winner's wallet cannot receive a USDC payout; shown to the contributor on /me (#315). */
+export const NO_ACCOUNT_REASON = 'Your wallet is not funded on the Stellar network yet, so it cannot hold USDC. Fund it with XLM and add a USDC trustline.';
+export const NO_TRUSTLINE_REASON = 'Your wallet has no USDC trustline, so it cannot receive a USDC payout. Add a USDC trustline to it.';
+
+/**
+ * Checks via Horizon that a wallet can hold the payout token before the relayer submits a release (#315).
+ * Resolves null when it can (or when the token is not USDC: native XLM needs no trustline), the reason
+ * when it cannot. Horizon errors other than a missing account are thrown, so the payout retries.
+ */
+export function trustlineCheck(cfg: TrustlineCheckConfig) {
+  const fetchImpl = cfg.fetchImpl ?? fetch;
+  const base = cfg.horizonUrl.replace(/\/+$/, '');
+  return async (winner: string, token: string): Promise<string | null> => {
+    if (!cfg.usdcToken || token !== cfg.usdcToken) return null;
+    const res = await fetchImpl(`${base}/accounts/${encodeURIComponent(winner)}`);
+    if (res.status === 404) return NO_ACCOUNT_REASON;
+    if (!res.ok) throw new Error(`Horizon returned ${res.status} while checking the winner's USDC trustline`);
+    const account = (await res.json()) as HorizonAccount;
+    const opts = cfg.usdcIssuer ? { usdcIssuer: cfg.usdcIssuer } : {};
+    return checkWalletBalances(account, 'USDC', opts).hasUsdcTrustline ? null : NO_TRUSTLINE_REASON;
   };
 }
