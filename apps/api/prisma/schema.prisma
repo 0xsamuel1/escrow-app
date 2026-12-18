@@ -118,6 +118,10 @@ model Bounty {
   issueNumber        Int
   issueTitle         String
   issueUrl           String
+  /// #95: closed or deleted without a merged linked PR (funds stay in escrow); cleared on reopen.
+  issueClosedAt      DateTime?
+  /// #95: the issue was transferred to this URL; issueUrl keeps the original.
+  issueMovedTo       String?
   criteria           String[]
   maintainer         String
   maintainerGithubId BigInt?

@@ -56,6 +56,7 @@ export async function refreshBountyCard(d: SyncDeps, bountyId: bigint): Promise<
   const body = renderCard({
     id: b.id, status: b.status, amount: BigInt(b.amount.toString()), symbol, deadline: b.deadline,
     relayerAllowed: b.relayerAllowed, criteria, issueNumber: b.issueNumber, webUrl: d.webUrl,
+    issueClosed: b.issueClosedAt !== null,
   });
 
   const outcome = await upsertCard(d, { id: b.id, installation, repo, issueNumber: b.issueNumber }, body);

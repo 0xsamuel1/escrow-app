@@ -15,6 +15,8 @@ interface Detail {
   id: string; issueNumber: number; issueTitle: string; issueUrl: string; amount: string; token: string; status: string;
   deadline: string; maintainer: string; criteria: string[]; relayerAllowed: boolean; feeBps: number; repo: { fullName: string };
   fundTx: string; closeTx: string | null;
+  /** #95: the issue was closed or deleted without a merged PR, or transferred elsewhere. */
+  issueClosedAt?: string | null; issueMovedTo?: string | null;
   /** rank: position from the API's rankPrs ranking (same as the PR comment); null when unranked (#97). */
   prs: { id: string; number: number; authorLogin: string; state: string; rank: number | null; reviews: Review[] }[];
   payouts: { status: string; prNumber: number; txHash: string | null }[];
@@ -106,6 +108,12 @@ export default async function Bounty({ params }: { params: Promise<{ id: string 
         ))}
       </ol>
       {NOTICE[b.status] && <p className="notice">{NOTICE[b.status]}</p>}
+      {b.issueClosedAt && (b.status === 'OPEN' || b.status === 'DISPUTED') && (
+        <p className="notice">The issue was closed without a merged pull request. The funds stay in escrow until the refund window opens, then the maintainer can refund them.</p>
+      )}
+      {b.issueMovedTo && /^https:\/\/github\.com\//.test(b.issueMovedTo) && (
+        <p className="notice">This issue was moved to <a href={b.issueMovedTo} rel="noreferrer noopener">{b.issueMovedTo.replace('https://github.com/', '')}</a>. The bounty stays tied to the original issue.</p>
+      )}
       {(b.status === 'OPEN' || b.status === 'DISPUTED') && <DisputeRequest bountyId={b.id} />}
 
       <WalletReminder prAuthors={b.prs.map((p) => p.authorLogin)} />
