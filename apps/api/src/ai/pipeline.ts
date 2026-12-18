@@ -23,6 +23,7 @@ export interface ReviewDeps {
   modelName: string;
   maxPerPrPerDay?: number;
   maxPerRepoPerDay?: number;
+  maxTokensPerDay?: number;
   now?: () => Date;
   log?: (msg: string, extra?: unknown) => void;
 }
@@ -65,6 +66,20 @@ export async function runPrReview(d: ReviewDeps, prId: bigint, opts: { force?: b
   const perPr = await d.db.aiReview.count({ where: { prId, createdAt: { gte: since } } });
   const perRepo = await d.db.aiReview.count({ where: { createdAt: { gte: since }, pr: { bounties: { some: { bounty: { repoId: firstBounty.repoId } } } } } });
   if (perPr >= (d.maxPerPrPerDay ?? 5) || perRepo >= (d.maxPerRepoPerDay ?? 50)) { d.log?.('review skipped: daily cap', { pr: String(prId) }); return 'rate_limited'; }
+
+  const tokenTotals = await d.db.aiReview.aggregate({
+    where: { createdAt: { gte: since } },
+    _sum: { inputTokens: true, outputTokens: true },
+  });
+  const usedTokens = (tokenTotals._sum.inputTokens ?? 0) + (tokenTotals._sum.outputTokens ?? 0);
+  if (usedTokens >= (d.maxTokensPerDay ?? 500_000)) {
+    d.log?.('review skipped: daily token budget exceeded', {
+      pr: String(prId),
+      usedTokens,
+      maxTokens: d.maxTokensPerDay ?? 500_000,
+    });
+    return 'rate_limited';
+  }
 
   const [issue, files, ci, readme] = await Promise.all([
     d.gh.getIssue(installation, repo, firstBounty.issueNumber),
