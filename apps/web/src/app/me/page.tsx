@@ -7,6 +7,7 @@ import { explorerTx, formatAddress, money, symbolFor, type TokenInfo } from '@/l
 import { horizonAccountPath, networkPassphrase } from '@/lib/network';
 import { useSignedTransaction } from '@/lib/useSignedTransaction';
 import { CopyButton } from '@/components/CopyButton';
+import { WalletSelector } from '@/components/WalletSelector';
 import { EarningsList, FundedList, loadList, type Earning, type Funded, type ListState } from './account-lists';
 import { ConfirmDialog } from './confirm-dialog';
 
@@ -136,6 +137,7 @@ export default function Account() {
       <p className="eyebrow" style={{ marginTop: '2.5rem' }}>Account</p>
       <h1>{me.login}</h1>
       <h2>Wallet</h2>
+      <WalletSelector />
       {me.wallet ? (
         <>
           <p>Linked: <code data-address={me.wallet} title={me.wallet}>{formatAddress(me.wallet).display}</code><CopyButton value={me.wallet} label="wallet address" /></p>

@@ -6,6 +6,7 @@ import type { Db } from '../db.js';
 import { DISPUTE_REVIEW_HOURS } from '../disputes.js';
 import { chainError, err, ser, type Authed } from './http.js';
 import { mutationLimit } from './limits.js';
+import { notifyDisputeRejected, type IssueCommenter } from '../github/sync.js';
 
 export interface AdminChain {
   buildOpenDisputeTx(arbiter: string, bountyId: bigint): Promise<string>;
@@ -30,8 +31,7 @@ export const disputeResolveSchema = z.object({
   note: z.string().max(1000).default(''),
 });
 export const disputeRejectSchema = z.object({ note: z.string().min(1).max(1000) });
-export const PAYOUT_STATUSES = ['FAILED', 'PENDING_WALLET', 'AWAITING_MAINTAINER', 'QUEUED', 'SUBMITTED', 'CONFIRMED'] as const;
-export const payoutQuerySchema = z.object({ status: z.enum(PAYOUT_STATUSES).default('FAILED') });
+export { PAYOUT_STATUSES, payoutQuerySchema } from './admin-payouts.js';
 
 export function registerAdmin(app: FastifyInstance, d: AdminDeps, authed: (mutating: boolean) => object) {
   const now = () => (d.now ?? (() => new Date()))();
@@ -115,7 +115,22 @@ export function registerAdmin(app: FastifyInstance, d: AdminDeps, authed: (mutat
     // safeParse: an unknown status is a client error, not an unhandled ZodError (500)
     const query = payoutQuerySchema.safeParse(req.query);
     if (!query.success) return err(reply, 400, 'bad_request', `status must be one of: ${PAYOUT_STATUSES.join(', ')}`);
-    return ser(await d.db.payout.findMany({ where: { status: query.data.status }, orderBy: { updatedAt: 'desc' }, take: 100 }));
+    const rows = await d.db.payout.findMany({
+      where: { status: query.data.status },
+      orderBy: { updatedAt: 'desc' },
+      take: 100,
+      include: { bounty: { select: { repo: { select: { fullName: true } } } } },
+    });
+    const authorIds = [...new Set(rows.map((p) => p.winnerGithubId))];
+    const users = authorIds.length > 0
+      ? await d.db.user.findMany({ where: { githubId: { in: authorIds } }, select: { githubId: true, githubLogin: true } })
+      : [];
+    const loginById = new Map(users.map((u) => [u.githubId.toString(), u.githubLogin]));
+    return ser(rows.map((p) => ({
+      ...p,
+      authorLogin: loginById.get(p.winnerGithubId.toString()) ?? null,
+      repoFullName: p.bounty.repo?.fullName ?? null,
+    })));
   });
 
   /** Only payouts with no submitted transaction can be re-queued; one with a hash must be checked on chain first. */
