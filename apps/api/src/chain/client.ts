@@ -7,6 +7,13 @@ export interface ChainConfig {
   contractId: string;
 }
 
+export async function assertRpcNetworkPassphrase(server: Pick<rpc.Server, 'getNetwork'>, expected: string): Promise<void> {
+  const network = await server.getNetwork();
+  if (network.passphrase !== expected) {
+    throw new Error(`Stellar network passphrase mismatch: configured ${JSON.stringify(expected)}, RPC reports ${JSON.stringify(network.passphrase)}`);
+  }
+}
+
 const SUBMIT_RETRY_ATTEMPTS = 3;
 const SUBMIT_RETRY_DELAY_MS = 500;
 const ALLOWED_CONTRACT_FUNCTIONS = new Set(['fund_bounty', 'release', 'refund', 'open_dispute', 'resolve']);
