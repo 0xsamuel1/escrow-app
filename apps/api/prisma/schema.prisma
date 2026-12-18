@@ -128,6 +128,7 @@ model Bounty {
   createdAt          DateTime
   updatedAt          DateTime     @updatedAt
   prs                PullRequestBounty[]
+  reviews            AiReview[]
   payouts            Payout[]
   disputes           Dispute[]
   @@index([repoId, issueNumber])
@@ -169,8 +170,11 @@ model AiReview {
   id           String      @id @default(cuid())
   prId         BigInt
   pr           PullRequest @relation(fields: [prId], references: [id])
+  bountyId     BigInt?
+  bounty       Bounty?      @relation(fields: [bountyId], references: [id])
   headSha      String
   model        String
+  promptVersion String      @default("2026-11-02")
   verdict      String
   score        Int
   result       Json
@@ -182,7 +186,8 @@ model AiReview {
   diffExcluded   String[]  @default([])
   commentId    BigInt?
   createdAt    DateTime    @default(now())
-  @@unique([prId, headSha])
+  @@unique([prId, headSha, bountyId])
+  @@index([bountyId])
   @@index([createdAt])
 }
 
