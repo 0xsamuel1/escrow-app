@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { DisputeStatus } from '@prisma/client';
 import type { Db } from '../db.js';
 import { DISPUTE_REVIEW_HOURS } from '../disputes.js';
+import { GAVE_UP_PREFIX } from '../payouts/payout.js';
 
 export interface AlertInputs {
   db: Db;
@@ -12,6 +13,8 @@ export interface AlertInputs {
   latestLedger?: number;
   /** A SUBMITTED payout older than this many minutes is alerted (#87). Default 10. */
   submittedStaleMinutes?: number;
+  /** #314: called with the relayer balance on every pass, so the metrics gauge tracks it. Best effort. */
+  recordRelayerBalance?: (xlm: number) => Promise<void>;
 }
 
 const HOUR_MS = 3600e3;
@@ -22,11 +25,25 @@ const RUNBOOK_URL = 'docs/RUNBOOK.md';
 export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   const now = (a.now ?? (() => new Date()))();
   const out: string[] = [];
+  if (a.relayerBalanceXlm !== undefined && a.recordRelayerBalance) {
+    await a.recordRelayerBalance(a.relayerBalanceXlm).catch(() => { /* metrics are best effort */ });
+  }
   if (a.relayerBalanceXlm !== undefined && a.relayerBalanceXlm < a.minRelayerXlm) {
     out.push(`Relayer balance low: ${a.relayerBalanceXlm.toFixed(2)} XLM (alert below ${a.minRelayerXlm}) — see ${RUNBOOK_URL}#alert-relayer-balance-low`);
   }
   const failed = await a.db.payout.count({ where: { status: 'FAILED' } });
   if (failed > 0) out.push(`${failed} payout(s) FAILED and need attention — see ${RUNBOOK_URL}#alert-payouts-failed`);
+
+  // #313: payouts the relayer stopped retrying after PAYOUT_MAX_ATTEMPTS, each with its last error
+  const gaveUp = await a.db.payout.findMany({
+    where: { status: 'FAILED', lastError: { startsWith: GAVE_UP_PREFIX } },
+    select: { bountyId: true, lastError: true },
+    orderBy: { updatedAt: 'desc' },
+    take: 20,
+  });
+  for (const p of gaveUp) {
+    out.push(`Payout for bounty ${p.bountyId} stopped retrying: ${p.lastError} — see ${RUNBOOK_URL}#alert-payout-gave-up`);
+  }
 
   const cursor = await a.db.indexerCursor.findUnique({ where: { id: 'bounty_escrow' } });
   if (a.latestLedger !== undefined && cursor && a.latestLedger - cursor.ledger > 60) {

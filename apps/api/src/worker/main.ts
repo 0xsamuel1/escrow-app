@@ -1,12 +1,12 @@
 import pino from 'pino';
 import { Redis } from 'ioredis';
-import { loadConfig, loadDotEnv } from '../config.js';
-import { createChain } from '../chain/client.js';
+import { loadCommandLimits, loadConfig, loadDotEnv } from '../config.js';
+import { createChain, trustlineCheck } from '../chain/client.js';
 import { createDb } from '../db.js';
 import { run as runIndexer, type AppliedBounty } from '../indexer/indexer.js';
 import { notifyWebRevalidate, revalidateTargetFromEnv, revalidationTagsFor } from '../indexer/revalidate.js';
 import { alertSender, collectAlerts, ALERT_COOLDOWN_MS, redisCooldown } from '../ops/alerts.js';
-import { recordJobMetric } from '../ops/metrics.js';
+import { recordJobMetric, recordRelayerBalance } from '../ops/metrics.js';
 import { sendRefundReminders } from '../ops/reminders.js';
 import { sendSignatureReminders } from '../ops/signatureReminders.js';
 import { runRelayer } from '../payouts/loop.js';
@@ -42,7 +42,13 @@ const gh: GithubPort = ghClient ? asPort(ghClient) : { getPermission: async () =
 
 const usdc = cfg.TOKEN_USDC_CONTRACT_ID;
 const xlm = cfg.TOKEN_XLM_CONTRACT_ID;
-const limits = { min: 10_000_000n, max: 5_000_000_000n };
+// #316: amount limits and duration bounds come from the deployed contract, read once at startup.
+// A worker that cannot read them stops here rather than quoting limits the contract would reject.
+const commandLimits = await loadCommandLimits(chain, { USDC: usdc, XLM: xlm });
+log('command limits loaded from contract', {
+  minDays: commandLimits.minDays, maxDays: commandLimits.maxDays,
+  tokens: Object.fromEntries(Object.entries(commandLimits.tokens).map(([k, t]) => [k, { min: String(t.min), max: String(t.max) }])),
+});
 const symbolFor = (t: string) => (t === usdc ? 'USDC' : t === xlm ? 'XLM' : `${t.slice(0, 4)}…`);
 // Shared GitHub sync deps: used both by chain events and by webhook-driven card refreshes.
 const sync = ghClient ? { db, gh: ghClient, webUrl: cfg.WEB_PUBLIC_URL, symbolFor, log } : null;
@@ -55,11 +61,15 @@ const notifier = ghClient ? githubNotifier({ db, gh: ghClient }) : { notify: asy
 
 const deps = {
   db,
-  commands: { db, gh, webUrl: cfg.WEB_PUBLIC_URL, ...(reviews ? { requestReview: (id: bigint) => reviews.schedule(id, 0, true) } : {}), minDays: 1, maxDays: 90, tokens: { USDC: { address: usdc, ...limits }, XLM: { address: xlm, ...limits } } },
+  commands: { db, gh, webUrl: cfg.WEB_PUBLIC_URL, ...(reviews ? { requestReview: (id: bigint) => reviews.schedule(id, 0, true) } : {}), ...commandLimits },
   pulls: {
     db, webUrl: cfg.WEB_PUBLIC_URL, ...(reviews ? { reviewTrigger: (id: bigint) => void reviews.schedule(id).catch((e) => log('review schedule failed', e instanceof Error ? e.message : String(e))) } : {}),
-    chain: { getBounty: async (id: bigint) => { const b = await chain.getBounty(id); return { status: b.status.tag, relayerAllowed: b.relayer_allowed, maintainer: b.maintainer, winner: b.winner ?? null }; } },
+    chain: { getBounty: async (id: bigint) => { const b = await chain.getBounty(id); return { status: b.status.tag, relayerAllowed: b.relayer_allowed, maintainer: b.maintainer, winner: b.winner ?? null, token: b.token }; } },
     notifier,
+    // #313: give up on a payout after this many failed attempts; the alert pass reports it
+    maxAttempts: cfg.PAYOUT_MAX_ATTEMPTS,
+    // #315: a winner without a USDC trustline goes back to PENDING_WALLET instead of burning relayer fees
+    walletCanReceive: trustlineCheck({ horizonUrl: cfg.STELLAR_HORIZON_URL, usdcToken: usdc, ...(cfg.USDC_ISSUER ? { usdcIssuer: cfg.USDC_ISSUER } : {}) }),
   },
   notifier,
   refreshCard: async (bountyId: bigint) => {
@@ -124,7 +134,7 @@ const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, r
 const alertTimer = setInterval(async () => {
   try {
     const [balance, latest] = await Promise.all([relayer?.balanceXlm().catch(() => undefined), chain.server.getLatestLedger().then((l) => l.sequence).catch(() => undefined)]);
-    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, submittedStaleMinutes: cfg.ALERT_SUBMITTED_STALE_MINUTES, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
+    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, recordRelayerBalance: (xlm) => recordRelayerBalance(metricsRedis, xlm), submittedStaleMinutes: cfg.ALERT_SUBMITTED_STALE_MINUTES, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
   } catch (e) { log('alert check failed', e instanceof Error ? e.message : String(e)); }
 }, 60_000);
 const webhookDeps = (jobLog: (msg: string, extra?: unknown) => void) => ({
