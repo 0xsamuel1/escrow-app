@@ -144,3 +144,38 @@ describe('/bounty review (on a PR)', () => {
     expect(requested).toEqual([]);
   });
 });
+
+describe('/bounty replaces earlier funding links (#92)', () => {
+  const at = (iso: string) => () => new Date(iso);
+  it('expires the same requester\'s open links on the issue when a new one is created', async () => {
+    expect(await handleIssueComment({ ...deps(), now: at('2026-12-01T10:00:00Z') }, payload('/bounty 50'))).toBe('intent-created');
+    const first = await db.fundingIntent.findFirstOrThrow();
+    expect(await handleIssueComment({ ...deps(), now: at('2026-12-01T11:00:00Z') }, payload('/bounty 80 XLM'))).toBe('intent-created');
+
+    const [old, current] = await db.fundingIntent.findMany({ orderBy: { createdAt: 'asc' } });
+    expect(old!.id).toBe(first.id);
+    expect(old!.expiresAt).toEqual(new Date('2026-12-01T11:00:00Z'));
+    expect(old!.supersededAt).toEqual(new Date('2026-12-01T11:00:00Z'));
+    expect(current!.supersededAt).toBeNull();
+    expect(current!.expiresAt).toEqual(new Date('2026-12-02T11:00:00Z'));
+  });
+  it('leaves other requesters, other issues, and used or already expired links alone', async () => {
+    const base = { repoId: 100n, token: 'CUSDC', amount: '1', durationDays: 14, commentId: 1n };
+    const later = new Date('2026-12-02T00:00:00Z');
+    await db.fundingIntent.createMany({ data: [
+      { id: 'other-user-link', issueNumber: 7, requestedBy: 66n, expiresAt: later, ...base },
+      { id: 'other-issue-link', issueNumber: 8, requestedBy: 55n, expiresAt: later, ...base },
+      { id: 'used-link-xxxxx', issueNumber: 7, requestedBy: 55n, expiresAt: later, usedAt: new Date('2026-12-01T09:00:00Z'), ...base },
+      { id: 'expired-link-xx', issueNumber: 7, requestedBy: 55n, expiresAt: new Date('2026-12-01T08:00:00Z'), ...base },
+    ] });
+    expect(await handleIssueComment({ ...deps(), now: at('2026-12-01T10:00:00Z') }, payload('/bounty 50'))).toBe('intent-created');
+    const superseded = await db.fundingIntent.findMany({ where: { supersededAt: { not: null } } });
+    expect(superseded).toEqual([]);
+  });
+  it('does not touch earlier links when the new request is rejected', async () => {
+    await handleIssueComment({ ...deps(), now: at('2026-12-01T10:00:00Z') }, payload('/bounty 50'));
+    expect(await handleIssueComment({ ...deps(), now: at('2026-12-01T11:00:00Z') }, payload('/bounty 0.5'))).toBe('rejected:amount');
+    expect((await db.fundingIntent.findFirstOrThrow()).supersededAt).toBeNull();
+  });
+});
+

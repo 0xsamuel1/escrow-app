@@ -113,13 +113,23 @@ export async function handleIssueComment(d: CommandDeps, p: IssueCommentPayload)
     `**Bounty requested: ${fromBaseUnits(cmd.amount, 7, 2)} ${cmd.token}**, open for ${cmd.days} days.\n\n` +
       `@${p.comment.user.login}, [fund this bounty](${link}) to activate it (link valid 24 h).`,
   );
-  await d.db.fundingIntent.create({
-    data: {
-      id, repoId: BigInt(p.repository.id), issueNumber: p.issue.number, requestedBy: BigInt(p.comment.user.id),
-      token: tok.address, amount: cmd.amount.toString(), durationDays: cmd.days, commentId,
-      expiresAt: new Date(now.getTime() + 24 * 3600 * 1000),
-    },
-  });
+  const repoId = BigInt(p.repository.id);
+  const requestedBy = BigInt(p.comment.user.id);
+  await d.db.$transaction([
+    // #92: a new /bounty replaces this requester's earlier links on the issue. Expiring them makes
+    // the funding routes refuse them; the comment sweep (#91) then marks their comments replaced.
+    d.db.fundingIntent.updateMany({
+      where: { repoId, issueNumber: p.issue.number, requestedBy, usedAt: null, expiresAt: { gt: now } },
+      data: { expiresAt: now, supersededAt: now },
+    }),
+    d.db.fundingIntent.create({
+      data: {
+        id, repoId, issueNumber: p.issue.number, requestedBy,
+        token: tok.address, amount: cmd.amount.toString(), durationDays: cmd.days, commentId,
+        expiresAt: new Date(now.getTime() + 24 * 3600 * 1000),
+      },
+    }),
+  ]);
   return 'intent-created';
 }
 
@@ -144,3 +154,4 @@ async function handleDispute(
   await reply(`Dispute recorded. A human will review this within ${DISPUTE_REVIEW_HOURS} hours.`);
   return 'dispute-requested';
 }
+
