@@ -80,7 +80,7 @@ const reviewConsumer = reviewsOn
       try {
         const outcome = await runPrReview({
           db, gh: ghClient!, model: anthropicModel(cfg.ANTHROPIC_API_KEY!, cfg.AI_MODEL), modelName: cfg.AI_MODEL,
-          maxPerPrPerDay: cfg.AI_MAX_REVIEWS_PER_PR_PER_DAY, maxPerRepoPerDay: cfg.AI_MAX_REVIEWS_PER_REPO_PER_DAY, log,
+          maxPerPrPerDay: cfg.AI_MAX_REVIEWS_PER_PR_PER_DAY, maxPerRepoPerDay: cfg.AI_MAX_REVIEWS_PER_REPO_PER_DAY, maxTokensPerDay: cfg.AI_MAX_TOKENS_PER_DAY, log,
         }, prId, { force });
         await countJob('review', outcome);
         log('review', { pr: String(prId), outcome });
