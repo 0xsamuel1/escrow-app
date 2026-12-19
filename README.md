@@ -388,8 +388,29 @@ Each group is optional. Leave it unset and that feature stays off.
 | **Network** | `STELLAR_NETWORK`, `STELLAR_RPC_URL`, `STELLAR_NETWORK_PASSPHRASE`, `TOKEN_USDC_CONTRACT_ID`, `TOKEN_XLM_CONTRACT_ID` | Defaults to Stellar **testnet**. |
 | **Network** (web) | `NEXT_PUBLIC_STELLAR_NETWORK`, `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE`, `NEXT_PUBLIC_HORIZON_URL`, `NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE` | Build-time values, all read through `apps/web/src/lib/network.ts`. `NEXT_PUBLIC_STELLAR_NETWORK` (`testnet` by default, `public`, `futurenet` or `local`) picks the label, passphrase, Horizon and explorer; the others override one value each. `next dev`, `next build` and `next start` fail when an override belongs to a different network. The browser reaches Horizon through `/horizon/accounts/:id` on the web origin. |
 
+### Web app environment variables
+
+Build-time values only — set at `next build` time, not just at `next start`:
+
+| Variable | Purpose | Default | Public |
+|---|---|---|---|
+| `NEXT_PUBLIC_WEB_URL` | Web origin for metadata and links in GitHub comments. | `http://localhost:3000` | ✓ |
+| `NEXT_PUBLIC_STELLAR_NETWORK` | Selects network defaults: `testnet`, `public` (mainnet), `futurenet`, or `local`. | `testnet` | ✓ |
+| `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE` | Stellar network passphrase; override to test a different network. | Determined by `NEXT_PUBLIC_STELLAR_NETWORK` | ✓ |
+| `NEXT_PUBLIC_HORIZON_URL` | Stellar Horizon API endpoint for account lookups. | Determined by `NEXT_PUBLIC_STELLAR_NETWORK` | ✓ |
+| `NEXT_PUBLIC_EXPLORER_TX_URL_TEMPLATE` | Transaction explorer URL with `{hash}` placeholder, e.g. `https://stellar.expert/explorer/testnet/tx/{hash}`. | Determined by `NEXT_PUBLIC_STELLAR_NETWORK` | ✓ |
+| `NEXT_PUBLIC_TOKEN_USDC` | USDC token contract ID for this network. | — | ✓ |
+| `NEXT_PUBLIC_TOKEN_XLM` | XLM token contract ID for this network (usually empty; XLM is native). | — | ✓ |
+| `NEXT_PUBLIC_ERROR_REPORTING_DSN` | Sentry or GlitchTip project DSN for error reporting. | — | ✓ |
+| `NEXT_PUBLIC_RELEASE` | Release identifier (usually git SHA) to tag errors. | — | ✓ |
+| `NEXT_PUBLIC_VITALS_SAMPLE_RATE` | Share of Core Web Vitals to report (0–1). | `0.1` | ✓ |
+| `NEXT_PUBLIC_GITHUB_APP_SLUG` | GitHub App slug, used to construct OAuth callback URL. | — | ✓ |
+| `NEXT_PUBLIC_USDC_ISSUER` | USDC token issuer address (for display only). | — | ✓ |
+| `API_INTERNAL_URL` | API base URL for server-side rewrites (`/api/*` → API server). **Set at build time.** | `http://localhost:3001` | ✗ |
+
 > **Note for deployment:** `API_INTERNAL_URL` is read when `next build` runs — Next bakes rewrite
-> destinations into the build. Set it at build time, not only at start.
+> destinations into the build. Set it at build time, not only at start. All `NEXT_PUBLIC_*` variables are
+> inlined and exposed in the browser; treat them as public.
 
 ---
 

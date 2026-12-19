@@ -192,10 +192,25 @@ export async function dispatchWebhook(d: DispatchDeps, event: string, payload: u
     }
     case 'issues': {
       const p = payload as IssuesPayload;
-      if (p.action === 'closed') return issueClosed(d, p);
-      if (p.action === 'reopened') return issueReopened(d, p);
-      if (p.action === 'deleted') return issueDeleted(d, p);
-      if (p.action === 'transferred') return issueTransferred(d, p);
+      if (p.action === 'transferred' || p.action === 'deleted') {
+        const where: Prisma.BountyWhereInput = { repoId: BigInt(p.repository.id), issueNumber: p.issue.number };
+        const affected = await d.db.bounty.findMany({ where, select: { id: true } });
+        if (affected.length) {
+          await d.db.auditLog.create({
+            data: {
+              actor: p.sender?.id ? `github:${p.sender.id}` : 'system',
+              action: `issues.${p.action}`,
+              target: `bounty:${affected[0]!.id}`,
+              data: { issueNumber: p.issue.number, action: p.action },
+            },
+          });
+          for (const b of affected) {
+            try { await d.refreshCard(b.id); }
+            catch (e) { d.log?.(`card refresh after issue ${p.action} failed`, { bountyId: String(b.id), error: e instanceof Error ? e.message : String(e) }); }
+          }
+        }
+        return `issues.${p.action}:${affected.length}`;
+      }
       if (p.action !== 'edited') return 'ignored';
       const where: Prisma.BountyWhereInput = { repoId: BigInt(p.repository.id), issueNumber: p.issue.number, status: { in: ['OPEN', 'DISPUTED'] } };
       const affected = await d.db.bounty.findMany({ where, select: { id: true, criteria: true, status: true } });

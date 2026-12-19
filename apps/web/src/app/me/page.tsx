@@ -19,9 +19,11 @@ export default function Account() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [funded, setFunded] = useState<ListState<Funded>>({ kind: 'loading' });
+  const [fundedCursor, setFundedCursor] = useState<string | null>(null);
   const [lookup, setLookup] = useState<WalletAccount | null>(null);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [earnings, setEarnings] = useState<ListState<Earning>>({ kind: 'loading' });
+  const [earningsCursor, setEarningsCursor] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<{ id: string; kind: 'release' | 'refund' } | null>(null);
   const [sessions, setSessions] = useState<SessionRow[] | null>(null);
@@ -29,12 +31,46 @@ export default function Account() {
 
   const loadFunded = useCallback(() => {
     setFunded({ kind: 'loading' });
-    void loadList<Funded>('/api/me/funded').then(setFunded);
+    setFundedCursor(null);
+    void loadList<Funded>('/api/me/funded').then((result) => {
+      if (result.kind === 'ok') {
+        setFunded({ kind: 'ok', items: result.items, nextCursor: result.nextCursor });
+        setFundedCursor(result.nextCursor);
+      } else {
+        setFunded(result);
+      }
+    });
   }, []);
   const loadEarnings = useCallback(() => {
     setEarnings({ kind: 'loading' });
-    void loadList<Earning>('/api/me/earnings').then(setEarnings);
+    setEarningsCursor(null);
+    void loadList<Earning>('/api/me/earnings').then((result) => {
+      if (result.kind === 'ok') {
+        setEarnings({ kind: 'ok', items: result.items, nextCursor: result.nextCursor });
+        setEarningsCursor(result.nextCursor);
+      } else {
+        setEarnings(result);
+      }
+    });
   }, []);
+  const loadMoreFunded = useCallback(() => {
+    if (!fundedCursor) return;
+    void loadList<Funded>(`/api/me/funded?cursor=${fundedCursor}`).then((result) => {
+      if (result.kind === 'ok' && funded.kind === 'ok') {
+        setFunded({ kind: 'ok', items: [...funded.items, ...result.items], nextCursor: result.nextCursor });
+        setFundedCursor(result.nextCursor);
+      }
+    });
+  }, [fundedCursor, funded]);
+  const loadMoreEarnings = useCallback(() => {
+    if (!earningsCursor) return;
+    void loadList<Earning>(`/api/me/earnings?cursor=${earningsCursor}`).then((result) => {
+      if (result.kind === 'ok' && earnings.kind === 'ok') {
+        setEarnings({ kind: 'ok', items: [...earnings.items, ...result.items], nextCursor: result.nextCursor });
+        setEarningsCursor(result.nextCursor);
+      }
+    });
+  }, [earningsCursor, earnings]);
 
   const loadSessions = useCallback(() => {
     void fetch('/api/auth/sessions').then((r) => (r.ok ? r.json() : [])).then((rows: SessionRow[]) => setSessions(Array.isArray(rows) ? rows : []), () => setSessions([]));
@@ -244,7 +280,7 @@ export default function Account() {
         <button onClick={() => void signOutOthers()} disabled={working}>Sign out everywhere else</button>
       )}
       <h2>Funded bounties</h2>
-      <FundedList state={funded} tokens={tokens} busy={working} onRetry={loadFunded} onAction={(id, kind) => setConfirm({ id, kind })} />
+      <FundedList state={funded} tokens={tokens} busy={working} onRetry={loadFunded} onAction={(id, kind) => setConfirm({ id, kind })} onLoadMore={loadMoreFunded} />
       {confirm && confirmed && (
         <ConfirmDialog
           action={confirm.kind}
@@ -256,7 +292,7 @@ export default function Account() {
         />
       )}
       <h2>Contributor earnings</h2>
-      <EarningsList state={earnings} tokens={tokens} onRetry={loadEarnings} />
+      <EarningsList state={earnings} tokens={tokens} onRetry={loadEarnings} onLoadMore={loadMoreEarnings} />
       {submitted && <p className="muted" role="status">Tracking confirmation… <a href={explorerTx(submitted)} rel="noreferrer noopener">View transaction ↗</a></p>}
       <p className="muted">We never ask for your secret key; you only sign a message in Freighter.</p>
     </>
