@@ -4,10 +4,17 @@ import { errorText } from '@/lib/errors';
 import { useSignedTransaction } from '@/lib/useSignedTransaction';
 import { WalletUxError } from '@/lib/wallet-error';
 import { money, formatAddress, overdueLabel, type TokenInfo } from '@/lib/api';
-
+import { ConfirmDialog } from '@/app/me/confirm-dialog';
+import { portion } from '@skillescrow/shared/src/fees';
 interface Dispute { id: string; status: string; reason: string; createdAt: string; overdue: boolean; resolutionNote: string | null; bounty: { id: string; issueTitle: string; amount: string; token: string; maintainer: string; repo: { fullName: string }; prs: { number: number; authorLogin: string; reviews: { verdict: string; score: number }[] }[] } }
 interface Payout { id: string; bountyId: string; prNumber: number; lastError: string | null; txHash: string | null }
 interface Status { indexerLedger: number | null; failedPayouts: number; waitingPayouts: number; openDisputes: number; disputeReviewHours?: number }
+type PendingConfirm = { kind: 'resolve'; dispute: Dispute } | { kind: 'reject'; dispute: Dispute };
+
+/** Validates a Stellar account address (G… 56 chars, base32 alphabet). */
+function isValidStellarAddress(value: string): boolean {
+  return /^G[A-Z2-7]{55}$/.test(value);
+}
 
 export default function Admin() {
   const [me, setMe] = useState<{ isAdmin: boolean; csrfToken: string } | null | undefined>(undefined);
@@ -19,8 +26,9 @@ export default function Admin() {
   const [loadError, setLoadError] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [form, setForm] = useState<Record<string, { winner: string; bps: string; note: string }>>({});
+  const [pending, setPending] = useState<PendingConfirm | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const tx = useSignedTransaction({ genericError: 'Something went wrong.' });
-
   const load = useCallback(async () => {
     setLoadError(false);
     const j = async (u: string) => {
@@ -59,19 +67,18 @@ export default function Admin() {
     try { setMsg({ ok: true, ...(await fn()) }); await load(payoutTab); }
     catch (e) { setMsg({ ok: false, text: e instanceof WalletUxError ? e.message : 'Something went wrong.' }); }
   }
-
   const openOnChain = (d: Dispute) => run(async () => {
     const hash = await signed(`/admin/disputes/${d.id}/open-onchain`, (arbiter) => ({ arbiterAddress: arbiter }));
     return { text: 'Dispute opened on chain. Release and refund are frozen for this bounty.', hash };
   });
-  const resolve = (d: Dispute) => run(async () => {
+  const doResolve = (d: Dispute) => run(async () => {
     const f = form[d.id] ?? { winner: '', bps: '', note: '' };
     const bps = Number(f.bps);
     if (!Number.isInteger(bps) || bps < 0 || bps > 10000) throw new WalletUxError('Winner share must be 0 to 10000 basis points.');
     const hash = await signed(`/admin/disputes/${d.id}/resolve/build`, (arbiter) => ({ arbiterAddress: arbiter, winnerBps: bps, ...(bps > 0 ? { winner: f.winner } : {}), note: f.note }));
     return { text: 'Resolution submitted. The bounty updates once it confirms.', hash };
   });
-  const reject = (d: Dispute) => run(async () => {
+  const doReject = (d: Dispute) => run(async () => {
     const note = (form[d.id]?.note ?? '').trim();
     if (!note) throw new WalletUxError('Add a note explaining the rejection.');
     await call(`/admin/disputes/${d.id}/reject`, { note });
@@ -80,8 +87,26 @@ export default function Admin() {
   const retry = (p: Payout) => run(async () => { await call(`/admin/payouts/${p.id}/retry`, {}); return { text: 'Payout re-queued.' }; });
   const set = (id: string, k: 'winner' | 'bps' | 'note', v: string) => setForm((s) => ({ ...s, [id]: { winner: '', bps: '', note: '', ...s[id], [k]: v } }));
 
+  /** Builds a human-readable split preview for the resolve form. */
+  function resolvePreview(d: Dispute, bps: number): string | null {
+    if (!Number.isInteger(bps) || bps < 0 || bps > 10000) return null;
+    try {
+      const amount = BigInt(d.bounty.amount);
+      const winnerShare = portion(amount, bps);
+      const maintainerShare = amount - winnerShare;
+      return `Winner ${money(winnerShare.toString(), d.bounty.token, tokens)} · maintainer ${money(maintainerShare.toString(), d.bounty.token, tokens)} (gross, before fee)`;
+    } catch { return null; }
+  }
+
   if (me === undefined) return <p className="muted">Loading…</p>;
   if (!me?.isAdmin) return <><h1>Admin</h1><p className="error" role="alert">Admins only.</p></>;
+
+  const pendingResolveAmount = pending?.kind === 'resolve' ? (() => {
+    const f = form[pending.dispute.id] ?? { winner: '', bps: '', note: '' };
+    const bps = Number(f.bps);
+    return resolvePreview(pending.dispute, bps) ?? money(pending.dispute.bounty.amount, pending.dispute.bounty.token, tokens);
+  })() : '';
+
   return (
     <>
       <h1>Admin</h1>
