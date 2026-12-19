@@ -93,7 +93,7 @@ The webhook route also rejects a request without an `X-Hub-Signature-256: sha256
 - **When to escalate:** Several payouts giving up with the same error, or any error that suggests the relayer key or contract configuration is wrong.
 
 ### <a id="alert-indexer-lag"></a>`Indexer is <N> ledgers behind`
-- **What it means:** `latestLedger - IndexerCursor.ledger > 60` (~5 minutes behind chain tip).
+- **What it means:** `latestLedger - IndexerCursor.ledger` stayed above `INDEXER_LAG_ALERT_LEDGERS` for `INDEXER_LAG_ALERT_MINUTES`. The defaults are 60 ledgers for 5 minutes.
 - **Likely causes:** Worker process stopped/crashed, Stellar RPC rate limiting or downtime, or cursor fell outside RPC retention.
 - **First actions:** Check worker logs and RPC health (`GET /health`). Restart the worker if stopped; if the cursor is outside retention, the indexer replays from the last stored ledger and alerts with the skipped ledger gap (see below).
 - **When to escalate:** If lag continues growing despite a healthy worker and reachable RPC.

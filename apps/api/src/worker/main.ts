@@ -5,7 +5,7 @@ import { createChain, trustlineCheck } from '../chain/client.js';
 import { createDb } from '../db.js';
 import { run as runIndexer, type AppliedBounty } from '../indexer/indexer.js';
 import { notifyWebRevalidate, revalidateTargetFromEnv, revalidationTagsFor } from '../indexer/revalidate.js';
-import { alertSender, collectAlerts, ALERT_COOLDOWN_MS, redisCooldown } from '../ops/alerts.js';
+import { alertSender, collectAlerts, ALERT_COOLDOWN_MS, indexerLagMonitor, redisCooldown } from '../ops/alerts.js';
 import { recordJobMetric, recordRelayerBalance } from '../ops/metrics.js';
 import { sendRefundReminders } from '../ops/reminders.js';
 import { sendSignatureReminders } from '../ops/signatureReminders.js';
@@ -134,7 +134,7 @@ const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, r
 const alertTimer = setInterval(async () => {
   try {
     const [balance, latest] = await Promise.all([relayer?.balanceXlm().catch(() => undefined), chain.server.getLatestLedger().then((l) => l.sequence).catch(() => undefined)]);
-    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, recordRelayerBalance: (xlm) => recordRelayerBalance(metricsRedis, xlm), submittedStaleMinutes: cfg.ALERT_SUBMITTED_STALE_MINUTES, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
+    await send(await collectAlerts({ db, minRelayerXlm: cfg.RELAYER_MIN_XLM_ALERT, recordRelayerBalance: (xlm) => recordRelayerBalance(metricsRedis, xlm), submittedStaleMinutes: cfg.ALERT_SUBMITTED_STALE_MINUTES, indexerLagAlertLedgers: cfg.INDEXER_LAG_ALERT_LEDGERS, lagMonitor, ...(balance !== undefined ? { relayerBalanceXlm: balance } : {}), ...(latest !== undefined ? { latestLedger: latest } : {}) }));
   } catch (e) { log('alert check failed', e instanceof Error ? e.message : String(e)); }
 }, 60_000);
 const webhookDeps = (jobLog: (msg: string, extra?: unknown) => void) => ({
