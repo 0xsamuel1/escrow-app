@@ -22,6 +22,14 @@ test.describe('accessibility gate', () => {
   }
 });
 
+test.describe('security headers', () => {
+  test('X-Powered-By header is not present', async ({ page }) => {
+    const response = await page.goto('/');
+    const headers = response?.headers() ?? {};
+    expect('x-powered-by' in headers).toBe(false);
+  });
+});
+
 test.describe('public pages', () => {
   test('home lists open bounties, newest first, with amounts and PR counts', async ({ page }) => {
     await page.goto('/');
