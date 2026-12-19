@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-FROM node:26-alpine AS base
+# node:26-alpine
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS base
 RUN npm install -g pnpm@12.16.1
 WORKDIR /app
 
@@ -20,7 +21,8 @@ RUN pnpm --filter @skillescrow/contract-client build \
   && pnpm --filter @skillescrow/api build:vercel \
   && pnpm --filter @skillescrow/api build:worker
 
-FROM node:26-alpine AS runtime
+# node:26-alpine
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
