@@ -3,13 +3,15 @@ import { z } from 'zod';
 import { net } from '@skillescrow/shared';
 import { createChallenge, unlinkWallet, verifyChallenge, WalletError } from '../auth/wallet.js';
 import type { IssueCommenter } from '../ops/reminders.js';
-import { COOKIE, csrfToken, csrfValid, destroySession, destroyAllSessions, getSessionUser, renewSessionIfNeeded } from '../auth/session.js';
+import { COOKIE, csrfToken, csrfValid, destroySession, destroyAllSessions, destroyUserSession, getSessionUser, listUserSessions, renewSessionIfNeeded, storedSessionId } from '../auth/session.js';
 import { parseCookies } from '../auth/cookies.js';
 import { clearSessionCookie, clearStateCookie, finishLogin, LoginError, OAUTH_COOKIE, sessionCookie, startLogin, stateCookie, type LoginDeps } from '../auth/github-login.js';
 import type { Db } from '../db.js';
 import { mutationLimit as limit } from './limits.js';
 import { registerAdmin, type AdminChain } from './admin.js';
+import type { WebhookDeadLetters } from '../worker/queue.js';
 import { registerFunding, type FundingChain } from './funding.js';
+import { rankBountyPrs } from '../ai/ranking.js';
 import { err, ser, type Authed } from './http.js';
 import { scheduleWalletFollowUp, type RetryOptions } from './wallet-followup.js';
 
@@ -32,9 +34,12 @@ export interface ApiDeps {
   login?: LoginDeps;
   /** posts admin dispute decisions back to the issue; failures are retried by the worker */
   commenter?: IssueCommenter;
+  /** failed webhook jobs for /admin/webhooks/failed (#317) */
+  webhooks?: WebhookDeadLetters;
 }
 
 export const walletBodySchema = z.object({ address: z.string() });
+export const logoutAllBodySchema = z.object({ keepCurrent: z.boolean().default(false) });
 export const verifyBodySchema = z.object({ challengeId: z.string(), signature: z.string() });
 export const listQuerySchema = z.object({
   status: z.enum(['OPEN', 'RELEASED', 'REFUNDED', 'DISPUTED', 'RESOLVED', 'ALL']).optional(),
@@ -46,10 +51,17 @@ export const listQuerySchema = z.object({
   cursor: z.string().regex(/^\d{1,18}$/).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
+export const paginationQuerySchema = z.object({
+  cursor: z.string().regex(/^\d{1,18}$/).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
 
 export function registerApi(app: FastifyInstance, d: ApiDeps) {
   const cookies = (req: FastifyRequest) => parseCookies(req.headers.cookie);
   const secure = d.login?.callbackUrl.startsWith('https://') ?? false;
+
+  const configCache = { data: null as unknown, timestamp: 0, stale: false };
+  const CONFIG_CACHE_TTL = 30_000;
 
   async function requireUser(req: Authed, reply: FastifyReply, mutating: boolean) {
     const sid = cookies(req)[COOKIE];
@@ -96,9 +108,59 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
     return reply.header('set-cookie', clearSessionCookie(secure)).send({ ok: true });
   });
 
+  // #321: { "keepCurrent": true } signs out every other browser and keeps this one signed in.
   app.post('/auth/logout-all', authed(true), async (req, reply) => {
-    await destroyAllSessions(d.db, (req as Authed).user!.id);
+    const body = logoutAllBodySchema.safeParse(req.body ?? {});
+    if (!body.success) return err(reply, 400, 'bad_request', 'keepCurrent must be a boolean');
+    const r = req as Authed;
+    if (body.data.keepCurrent) {
+      const removed = await destroyAllSessions(d.db, r.user!.id, r.sessionId!);
+      return { ok: true, signedOut: removed.count };
+    }
+    await destroyAllSessions(d.db, r.user!.id);
     return reply.header('set-cookie', clearSessionCookie(secure)).send({ ok: true });
+  });
+  // #320: a user can audit their own logins (coarse IP prefix plus user agent)
+  // and revoke a single suspicious session without signing out everywhere.
+  app.get('/auth/sessions', authed(false), async (req) => {
+    const u = (req as Authed).user!;
+    // rows carry the stored (hashed) id, so compare against the hash of this request's cookie
+    const current = storedSessionId((req as Authed).sessionId!);
+    const rows = await listUserSessions(d.db, u.id);
+    return ser(rows.map((r) => ({ ...r, current: r.id === current })));
+  });
+  app.delete('/auth/sessions/:id', { ...authed(true), ...mutationLimit }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!/^[0-9a-f]{64}$/.test(id)) return err(reply, 400, 'bad_request', 'invalid session id');
+    const removed = await destroyUserSession(d.db, id, (req as Authed).user!.id);
+    if (!removed.count) return err(reply, 404, 'not_found', 'no such session for this user');
+    return { ok: true };
+  });
+  // #326: per-day and per-repository AI review usage for operators.
+  app.get('/admin/ai/usage', authed(false), async (req, reply) => {
+    const u = (req as Authed).user!;
+    const isAdmin = d.adminGithubIds ? d.adminGithubIds.includes(u.githubId) : u.isAdmin;
+    if (!isAdmin) return err(reply, 403, 'forbidden', 'admins only');
+    const since = new Date(Date.now() - 30 * 86_400_000);
+    const rows = await d.db.aiReview.findMany({
+      where: { createdAt: { gte: since } },
+      include: { pr: { include: { bounties: { include: { bounty: { select: { repo: { select: { fullName: true } } } } } } } } },
+      orderBy: { createdAt: 'desc' },
+    });
+    const totals = { reviews: rows.length, inputTokens: 0, outputTokens: 0 };
+    const perKey = new Map<string, { day: string; repo: string; reviews: number; inputTokens: number; outputTokens: number; models: string[] }>();
+    for (const r of rows) {
+      totals.inputTokens += r.inputTokens;
+      totals.outputTokens += r.outputTokens;
+      const day = r.createdAt.toISOString().slice(0, 10);
+      const repo = r.pr.bounties[0]?.bounty.repo.fullName ?? 'unlinked';
+      const key = `${day}|${repo}`;
+      const acc = perKey.get(key) ?? { day, repo, reviews: 0, inputTokens: 0, outputTokens: 0, models: [] };
+      acc.reviews += 1; acc.inputTokens += r.inputTokens; acc.outputTokens += r.outputTokens;
+      if (!acc.models.includes(r.model)) acc.models.push(r.model);
+      perKey.set(key, acc);
+    }
+    return ser({ totals, perDayPerRepo: [...perKey.values()].sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.repo.localeCompare(b.repo))) });
   });
 
   app.post('/wallet/challenge', { ...authed(true), ...mutationLimit }, async (req, reply) => {
@@ -138,7 +200,7 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
 
   if (d.chain) {
     registerFunding(app, { db: d.db, chain: d.chain }, authed);
-    registerAdmin(app, { db: d.db, chain: d.chain, commenter: d.commenter, adminGithubIds: d.adminGithubIds ?? [] }, authed);
+    registerAdmin(app, { db: d.db, chain: d.chain, commenter: d.commenter, adminGithubIds: d.adminGithubIds ?? [], webhooks: d.webhooks }, authed);
   }
 
   // ---- public reads ----
@@ -146,14 +208,27 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
   // detail, profile and filters). We chose exclusion over redaction so that no
   // title, repo name or criteria can leak; the maintainer still sees them on /me.
   app.get('/config', async (_req, reply) => {
+    const now = Date.now();
+    const isCacheFresh = configCache.data && now - configCache.timestamp < CONFIG_CACHE_TTL;
+
+    if (isCacheFresh) return ser(configCache.data);
+
     try {
       const config = await d.chain?.getConfig?.();
       const tokens = await Promise.all((d.tokens ?? []).map(async (token) => {
         const limits = await d.chain?.getTokenLimits?.(token.address);
         return { ...token, minAmount: limits?.min_amount.toString() ?? null, maxAmount: limits?.max_amount.toString() ?? null };
       }));
-      return ser({ feeBps: config?.fee_bps ?? null, graceSecs: config?.grace_secs ?? null, minDurationSecs: config?.min_duration_secs ?? null, maxDurationSecs: config?.max_duration_secs ?? null, tokens });
+      const result = { feeBps: config?.fee_bps ?? null, graceSecs: config?.grace_secs ?? null, minDurationSecs: config?.min_duration_secs ?? null, maxDurationSecs: config?.max_duration_secs ?? null, tokens };
+      configCache.data = result;
+      configCache.timestamp = now;
+      configCache.stale = false;
+      return ser(result);
     } catch {
+      if (configCache.data) {
+        configCache.stale = true;
+        return reply.header('cache-control', 'no-cache').code(200).send(ser(configCache.data));
+      }
       return err(reply, 503, 'config_unavailable', 'escrow configuration is temporarily unavailable');
     }
   });
@@ -168,7 +243,10 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
 
   app.get('/bounties', async (req, reply) => {
     const p = listQuerySchema.safeParse(req.query);
-    if (!p.success) return err(reply, 400, 'bad_request', 'invalid query');
+    if (!p.success) {
+      const issues = p.error.issues.map((i) => i.path.join('.') || 'query').filter(Boolean);
+      return err(reply, 400, 'bad_request', `invalid query${issues.length > 0 ? `: ${issues.join(', ')}` : ''}`);
+    }
     const f = p.data;
     const rows = await d.db.bounty.findMany({
       where: {
@@ -184,7 +262,20 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
       take: f.limit + 1,
       ...(f.cursor ? { skip: 1, cursor: { id: BigInt(f.cursor) } } : {}),
     });
-    const items = rows.slice(0, f.limit);
+    const items = rows.slice(0, f.limit).map((b) => ({
+      id: b.id,
+      repo: b.repo,
+      issueNumber: b.issueNumber,
+      issueTitle: b.issueTitle,
+      issueUrl: b.issueUrl,
+      token: b.token,
+      amount: b.amount,
+      feeBps: b.feeBps,
+      deadline: b.deadline,
+      status: b.status,
+      prs: b._count.prs,
+      createdAt: b.createdAt,
+    }));
     return ser({ items, nextCursor: rows.length > f.limit ? items.at(-1)?.id : null });
   });
 
@@ -196,7 +287,43 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
       include: { repo: { select: { fullName: true } }, prs: { include: { pr: { include: { reviews: { orderBy: { createdAt: 'desc' }, take: 1 } } } } }, payouts: true },
     });
     if (!b) return err(reply, 404, 'not_found', 'bounty not found');
-    return ser({ ...b, prs: b.prs.map((l) => l.pr) }); // the API keeps returning a flat PR list
+    // #97: the same rankPrs ranking the PR comment shows; null for closed, merged or unreviewed PRs
+    const ranks = await rankBountyPrs(d.db, b.id);
+    // #327: expose when each review was made and for which commit, plus the
+    // PR's current head, so clients can mark a verdict stale after a force push.
+    return ser({
+      id: b.id,
+      repo: b.repo,
+      issueNumber: b.issueNumber,
+      issueTitle: b.issueTitle,
+      issueUrl: b.issueUrl,
+      criteria: b.criteria,
+      token: b.token,
+      amount: b.amount,
+      feeBps: b.feeBps,
+      deadline: b.deadline,
+      relayerAllowed: b.relayerAllowed,
+      status: b.status,
+      winnerAddress: b.winnerAddress,
+      createdAt: b.createdAt,
+      updatedAt: b.updatedAt,
+      prs: b.prs.map((l) => ({
+        id: l.pr.id,
+        number: l.pr.number,
+        authorGithubId: l.pr.authorGithubId,
+        state: l.pr.state,
+        title: l.pr.title,
+        url: l.pr.url,
+        headSha: l.pr.headSha,
+        rank: ranks.get(String(l.pr.id)) ?? null,
+        reviews: l.pr.reviews.map((r) => ({
+          verdict: r.verdict, score: r.score, flags: r.flags, criteria: (r.result as { criteria?: unknown }).criteria ?? undefined,
+          summary: (r.result as { summary?: unknown }).summary ?? undefined,
+          createdAt: r.createdAt, model: r.model, headSha: r.headSha, inputTokens: r.inputTokens, outputTokens: r.outputTokens,
+        })),
+      })),
+      payouts: b.payouts,
+    });
   });
 
   app.post('/bounties/:id/dispute', { ...authed(true), ...mutationLimit }, async (req, reply) => {
@@ -218,42 +345,79 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
   });
 
   app.get('/me/earnings', authed(false), async (req) => {
+    const p = paginationQuerySchema.safeParse(req.query);
+    if (!p.success) return err(reply, 400, 'bad_request', 'invalid query');
+    const f = p.data;
     const u = (req as Authed).user!;
-    return ser(await d.db.payout.findMany({
+    const rows = await d.db.payout.findMany({
       where: { winnerGithubId: u.githubId },
       include: { bounty: { select: { token: true, amount: true, feeBps: true, issueTitle: true } } },
       orderBy: { createdAt: 'desc' },
-    }));
+      take: f.limit + 1,
+      ...(f.cursor ? { skip: 1, cursor: { id: BigInt(f.cursor) } } : {}),
+    });
+    const items = rows.slice(0, f.limit);
+    return ser({ items, nextCursor: rows.length > f.limit ? items.at(-1)?.id : null });
   });
   app.get('/me/funded', authed(false), async (req) => {
+    const p = paginationQuerySchema.safeParse(req.query);
+    if (!p.success) return err(reply, 400, 'bad_request', 'invalid query');
+    const f = p.data;
     const u = (req as Authed).user!;
-    if (!u.wallet) return [];
-    return ser(await d.db.bounty.findMany({
+    if (!u.wallet) return ser({ items: [], nextCursor: null });
+    const rows = await d.db.bounty.findMany({
       where: { maintainer: u.wallet },
       orderBy: { id: 'desc' },
       include: { payouts: { where: { status: 'AWAITING_MAINTAINER' }, orderBy: { createdAt: 'desc' }, take: 1, select: { winnerAddress: true } } },
-    }));
+      take: f.limit + 1,
+      ...(f.cursor ? { skip: 1, cursor: { id: BigInt(f.cursor) } } : {}),
+    });
+    const items = rows.slice(0, f.limit);
+    return ser({ items, nextCursor: rows.length > f.limit ? items.at(-1)?.id : null });
   });
 
   app.get('/users/:login', async (req, reply) => {
     const u = await d.db.user.findFirst({ where: { githubLogin: { equals: (req.params as { login: string }).login, mode: 'insensitive' } } });
     if (!u) return err(reply, 404, 'not_found', 'user not found');
+
+    const q = req.query as { limit?: string; cursor?: string };
+    const limit = q.limit ? Math.min(Math.max(1, parseInt(q.limit, 10)), 50) : 20;
+    const cursor = q.cursor ? (!/^\d{1,18}$/.test(q.cursor) ? undefined : q.cursor) : undefined;
+
     const paid = await d.db.payout.findMany({
       where: { winnerGithubId: u.githubId, status: 'CONFIRMED', bounty: { is: { repo: { is: { private: false } } } } },
       include: { bounty: { select: { id: true, token: true, amount: true, feeBps: true, issueTitle: true, issueUrl: true } } },
       orderBy: { createdAt: 'desc' },
+      take: limit + 1,
+      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
     });
-    const earned = new Map<string, bigint>();
-    for (const p of paid) {
-      earned.set(p.bounty.token, (earned.get(p.bounty.token) ?? 0n) + net(BigInt(p.bounty.amount), p.bounty.feeBps));
+
+    const items = paid.slice(0, limit);
+
+    const countResult = await d.db.payout.aggregate({
+      where: { winnerGithubId: u.githubId, status: 'CONFIRMED', bounty: { is: { repo: { is: { private: false } } } } },
+      _count: true,
+      _min: { createdAt: true },
+    });
+
+    const allPayouts = await d.db.payout.findMany({
+      where: { winnerGithubId: u.githubId, status: 'CONFIRMED', bounty: { is: { repo: { is: { private: false } } } } },
+      include: { bounty: { select: { token: true, amount: true, feeBps: true } } },
+    });
+
+    const earnedByToken = new Map<string, bigint>();
+    for (const p of allPayouts) {
+      earnedByToken.set(p.bounty.token, (earnedByToken.get(p.bounty.token) ?? 0n) + net(BigInt(p.bounty.amount), p.bounty.feeBps));
     }
+
     return ser({
       login: u.githubLogin,
       avatarUrl: u.avatarUrl,
-      paid: paid.map((p) => ({ bounty: p.bounty, txHash: p.txHash })),
-      earnedByToken: [...earned].map(([token, amount]) => ({ token, amount })),
-      paidCount: paid.length,
-      firstPayoutAt: paid.length ? paid.reduce((first, p) => p.createdAt < first ? p.createdAt : first, paid[0]!.createdAt) : null,
+      paid: items.map((p) => ({ bounty: p.bounty, txHash: p.txHash })),
+      earnedByToken: [...earnedByToken].map(([token, amount]) => ({ token, amount })),
+      paidCount: countResult._count,
+      firstPayoutAt: countResult._min.createdAt,
+      nextCursor: paid.length > limit ? items.at(-1)?.id : null,
     });
   });
 }

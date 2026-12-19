@@ -3,13 +3,11 @@ import { useCallback, useEffect, useState } from 'react';
 import { errorText } from '@/lib/errors';
 import { useSignedTransaction } from '@/lib/useSignedTransaction';
 import { WalletUxError } from '@/lib/wallet-error';
-import { explorerTx, formatAddress, money, type TokenInfo } from '@/lib/api';
-import { ageLabel, PAYOUT_TABS, type PayoutTab } from './payout-utils';
-import { AdminActionResult } from './action-result';
+import { money, formatAddress, overdueLabel, type TokenInfo } from '@/lib/api';
 
 interface Dispute { id: string; status: string; reason: string; createdAt: string; overdue: boolean; resolutionNote: string | null; bounty: { id: string; issueTitle: string; amount: string; token: string; maintainer: string; repo: { fullName: string }; prs: { number: number; authorLogin: string; reviews: { verdict: string; score: number }[] }[] } }
-interface Payout { id: string; bountyId: string; prNumber: number; status: string; lastError: string | null; txHash: string | null; createdAt: string; updatedAt: string; authorLogin: string | null; repoFullName: string | null }
-interface Status { indexerLedger: number | null; failedPayouts: number; waitingPayouts: number; openDisputes: number }
+interface Payout { id: string; bountyId: string; prNumber: number; lastError: string | null; txHash: string | null }
+interface Status { indexerLedger: number | null; failedPayouts: number; waitingPayouts: number; openDisputes: number; disputeReviewHours?: number }
 
 export default function Admin() {
   const [me, setMe] = useState<{ isAdmin: boolean; csrfToken: string } | null | undefined>(undefined);
@@ -18,15 +16,28 @@ export default function Admin() {
   const [payoutTab, setPayoutTab] = useState<PayoutTab>('FAILED');
   const [status, setStatus] = useState<Status | null>(null);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string; hash?: string | null } | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [form, setForm] = useState<Record<string, { winner: string; bps: string; note: string }>>({});
   const tx = useSignedTransaction({ genericError: 'Something went wrong.' });
 
-  const load = useCallback(async (tab: PayoutTab) => {
-    const j = (u: string) => fetch(`/api${u}`).then((r) => (r.ok ? r.json() : null));
-    const [d, p, s, config] = await Promise.all([j('/admin/disputes'), j(`/admin/payouts?status=${encodeURIComponent(tab)}`), j('/admin/status'), j('/config')]);
-    setDisputes(d ?? []); setPayouts(p ?? []); setStatus(s);
-    setTokens(config?.tokens ?? []);
+  const load = useCallback(async () => {
+    setLoadError(false);
+    const j = async (u: string) => {
+      try {
+        const r = await fetch(`/api${u}`);
+        if (!r.ok) return { error: true, value: null };
+        return { error: false, value: await r.json() };
+      } catch {
+        return { error: true, value: null };
+      }
+    };
+    const [d, p, s, config] = await Promise.all([j('/admin/disputes'), j('/admin/payouts?status=FAILED'), j('/admin/status'), j('/config')]);
+    setLoadError(d.error || p.error || s.error || config.error);
+    if (!d.error) setDisputes(Array.isArray(d.value) ? d.value as Dispute[] : []);
+    if (!p.error) setPayouts(Array.isArray(p.value) ? p.value as Payout[] : []);
+    if (!s.error) setStatus(s.value as Status);
+    if (!config.error) setTokens((config.value as { tokens?: TokenInfo[] } | null)?.tokens ?? []);
   }, []);
   useEffect(() => { fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then((m) => { setMe(m); if (m?.isAdmin) void load('FAILED'); }, () => setMe(null)); }, [load]);
 
@@ -74,12 +85,13 @@ export default function Admin() {
   return (
     <>
       <h1>Admin</h1>
+      {loadError && <div className="panel warn-panel"><p className="error" role="alert">Some admin data could not be loaded. The lists below may be incomplete.</p><button type="button" className="ghost" onClick={() => void load()}>Retry</button></div>}
       {status && <p className="muted">Indexer ledger {status.indexerLedger ?? 'n/a'} · {status.openDisputes} open disputes · {status.failedPayouts} failed payouts · {status.waitingPayouts} waiting</p>}
       {msg && <AdminActionResult ok={msg.ok} text={msg.text} hash={msg.hash} />}
       <h2>Disputes (oldest first)</h2>
       {disputes.length === 0 ? <p className="muted">No open disputes.</p> : disputes.map((d) => (
         <div key={d.id} className="card" style={d.overdue ? { borderColor: 'var(--warn)' } : undefined}>
-          <div className="row"><strong>{d.bounty.repo.fullName} · {d.bounty.issueTitle || `Bounty ${d.bounty.id}`}</strong><span className="badge">{d.status}{d.overdue ? ' · over 36 h' : ''}</span></div>
+          <div className="row"><strong>{d.bounty.repo.fullName} · {d.bounty.issueTitle || `Bounty ${d.bounty.id}`}</strong><span className="badge">{d.status}{d.overdue ? ` · ${overdueLabel(status?.disputeReviewHours)}` : ''}</span></div>
           <p className="muted">{money(d.bounty.amount, d.bounty.token, tokens)} · maintainer <code data-address={d.bounty.maintainer} title={d.bounty.maintainer}>{formatAddress(d.bounty.maintainer).display}</code></p>
           <p>Reason: {d.reason}</p>
           <p className="muted">PRs: {d.bounty.prs.map((p) => `#${p.number} ${p.authorLogin}${p.reviews[0] ? ` (AI: ${p.reviews[0].verdict} ${p.reviews[0].score})` : ''}`).join(', ') || 'none'}</p>

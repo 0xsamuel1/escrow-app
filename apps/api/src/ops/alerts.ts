@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { DisputeStatus } from '@prisma/client';
 import type { Db } from '../db.js';
 import { DISPUTE_REVIEW_HOURS } from '../disputes.js';
+import { GAVE_UP_PREFIX } from '../payouts/payout.js';
 
 export interface AlertInputs {
   db: Db;
@@ -12,6 +13,8 @@ export interface AlertInputs {
   latestLedger?: number;
   /** A SUBMITTED payout older than this many minutes is alerted (#87). Default 10. */
   submittedStaleMinutes?: number;
+  /** #314: called with the relayer balance on every pass, so the metrics gauge tracks it. Best effort. */
+  recordRelayerBalance?: (xlm: number) => Promise<void>;
 }
 
 const HOUR_MS = 3600e3;
@@ -22,11 +25,25 @@ const RUNBOOK_URL = 'docs/RUNBOOK.md';
 export async function collectAlerts(a: AlertInputs): Promise<string[]> {
   const now = (a.now ?? (() => new Date()))();
   const out: string[] = [];
+  if (a.relayerBalanceXlm !== undefined && a.recordRelayerBalance) {
+    await a.recordRelayerBalance(a.relayerBalanceXlm).catch(() => { /* metrics are best effort */ });
+  }
   if (a.relayerBalanceXlm !== undefined && a.relayerBalanceXlm < a.minRelayerXlm) {
     out.push(`Relayer balance low: ${a.relayerBalanceXlm.toFixed(2)} XLM (alert below ${a.minRelayerXlm}) — see ${RUNBOOK_URL}#alert-relayer-balance-low`);
   }
   const failed = await a.db.payout.count({ where: { status: 'FAILED' } });
   if (failed > 0) out.push(`${failed} payout(s) FAILED and need attention — see ${RUNBOOK_URL}#alert-payouts-failed`);
+
+  // #313: payouts the relayer stopped retrying after PAYOUT_MAX_ATTEMPTS, each with its last error
+  const gaveUp = await a.db.payout.findMany({
+    where: { status: 'FAILED', lastError: { startsWith: GAVE_UP_PREFIX } },
+    select: { bountyId: true, lastError: true },
+    orderBy: { updatedAt: 'desc' },
+    take: 20,
+  });
+  for (const p of gaveUp) {
+    out.push(`Payout for bounty ${p.bountyId} stopped retrying: ${p.lastError} — see ${RUNBOOK_URL}#alert-payout-gave-up`);
+  }
 
   const cursor = await a.db.indexerCursor.findUnique({ where: { id: 'bounty_escrow' } });
   if (a.latestLedger !== undefined && cursor && a.latestLedger - cursor.ledger > 60) {
@@ -94,6 +111,36 @@ export function redisCooldown(redis: RedisCooldownClient): AlertCooldownStore {
   };
 }
 
+/** Payload shape posted to ALERT_WEBHOOK_URL (#90). */
+export const ALERT_WEBHOOK_FORMATS = ['slack', 'discord', 'generic'] as const;
+export type AlertWebhookFormat = (typeof ALERT_WEBHOOK_FORMATS)[number];
+
+/** Discord rejects `content` longer than this. */
+const DISCORD_CONTENT_MAX = 2000;
+
+/**
+ * The JSON body for one alert in the receiver's format:
+ * - slack: an incoming-webhook message, `{ text }`.
+ * - discord: a webhook message, `{ content, username, allowed_mentions }`. Mentions are disabled so
+ *   alert text (which can echo user input) can never ping @everyone or a role.
+ * - generic: `{ text, message, source }`. `text` keeps the payload the API sent before #90.
+ */
+export function alertPayload(format: AlertWebhookFormat, message: string): Record<string, unknown> {
+  const text = `SkillEscrow: ${message}`;
+  switch (format) {
+    case 'slack':
+      return { text };
+    case 'discord':
+      return {
+        content: text.length > DISCORD_CONTENT_MAX ? `${text.slice(0, DISCORD_CONTENT_MAX - 1)}…` : text,
+        username: 'SkillEscrow',
+        allowed_mentions: { parse: [] },
+      };
+    case 'generic':
+      return { text, message, source: 'skillescrow' };
+  }
+}
+
 /** Sends alerts to the webhook, at most once per message per cooldown. */
 export function alertSender(
   url: string | undefined,
@@ -101,12 +148,13 @@ export function alertSender(
   cooldownMs = ALERT_COOLDOWN_MS,
   fetchImpl: typeof fetch = fetch,
   store: AlertCooldownStore = memoryCooldown(),
+  format: AlertWebhookFormat = 'generic',
 ) {
   return async (messages: string[], now = Date.now()) => {
     for (const m of messages) {
       if (!await store.claim(m, now, cooldownMs)) continue;
       log('ALERT', m);
-      if (url) await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: `SkillEscrow: ${m}` }) }).catch(() => {});
+      if (url) await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(alertPayload(format, m)) }).catch(() => {});
     }
   };
 }
