@@ -130,7 +130,7 @@ const intentCommentTimer = setInterval(syncIntentComments, 60_000);
 
 // Cooldowns live in Redis (with a TTL), so a deploy or crash does not re-send every active alert.
 const cooldownRedis = new Redis(cfg.REDIS_URL, { maxRetriesPerRequest: null });
-const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, redisCooldown(cooldownRedis));
+const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, redisCooldown(cooldownRedis), cfg.ALERT_WEBHOOK_FORMAT);
 const alertTimer = setInterval(async () => {
   try {
     const [balance, latest] = await Promise.all([relayer?.balanceXlm().catch(() => undefined), chain.server.getLatestLedger().then((l) => l.sequence).catch(() => undefined)]);
