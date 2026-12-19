@@ -36,7 +36,7 @@ const deliveryLog = (deliveryId?: string) => {
 // queue retries them, rather than silently doing nothing.
 const notConfigured = () => { throw new Error('GitHub App is not configured (see docs/GITHUB_APP.md)'); };
 const ghClient = cfg.GITHUB_APP_ID && cfg.GITHUB_APP_PRIVATE_KEY
-  ? createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY })
+  ? createGithubClient({ appId: cfg.GITHUB_APP_ID, privateKey: cfg.GITHUB_APP_PRIVATE_KEY, apiUrl: cfg.GITHUB_API_URL })
   : null;
 const gh: GithubPort = ghClient ? asPort(ghClient) : { getPermission: async () => notConfigured(), postComment: async () => notConfigured() };
 
@@ -130,7 +130,7 @@ const intentCommentTimer = setInterval(syncIntentComments, 60_000);
 
 // Cooldowns live in Redis (with a TTL), so a deploy or crash does not re-send every active alert.
 const cooldownRedis = new Redis(cfg.REDIS_URL, { maxRetriesPerRequest: null });
-const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, redisCooldown(cooldownRedis));
+const send = alertSender(cfg.ALERT_WEBHOOK_URL, log, ALERT_COOLDOWN_MS, fetch, redisCooldown(cooldownRedis), cfg.ALERT_WEBHOOK_FORMAT);
 const alertTimer = setInterval(async () => {
   try {
     const [balance, latest] = await Promise.all([relayer?.balanceXlm().catch(() => undefined), chain.server.getLatestLedger().then((l) => l.sequence).catch(() => undefined)]);

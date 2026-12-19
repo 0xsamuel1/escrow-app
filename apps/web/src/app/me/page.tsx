@@ -19,10 +19,63 @@ export default function Account() {
   const [me, setMe] = useState<Me | null | undefined>(undefined);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [funded, setFunded] = useState<Funded[]>([]);
-  const [earnings, setEarnings] = useState<Earning[]>([]);
+  const [funded, setFunded] = useState<ListState<Funded>>({ kind: 'loading' });
+  const [fundedCursor, setFundedCursor] = useState<string | null>(null);
+  const [lookup, setLookup] = useState<WalletAccount | null>(null);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
+  const [earnings, setEarnings] = useState<ListState<Earning>>({ kind: 'loading' });
+  const [earningsCursor, setEarningsCursor] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState<string | null>(null);
+  const [confirm, setConfirm] = useState<{ id: string; kind: 'release' | 'refund' } | null>(null);
+  const [sessions, setSessions] = useState<SessionRow[] | null>(null);
+  const tx = useSignedTransaction();
+
+  const loadFunded = useCallback(() => {
+    setFunded({ kind: 'loading' });
+    setFundedCursor(null);
+    void loadList<Funded>('/api/me/funded').then((result) => {
+      if (result.kind === 'ok') {
+        setFunded({ kind: 'ok', items: result.items, nextCursor: result.nextCursor });
+        setFundedCursor(result.nextCursor);
+      } else {
+        setFunded(result);
+      }
+    });
+  }, []);
+  const loadEarnings = useCallback(() => {
+    setEarnings({ kind: 'loading' });
+    setEarningsCursor(null);
+    void loadList<Earning>('/api/me/earnings').then((result) => {
+      if (result.kind === 'ok') {
+        setEarnings({ kind: 'ok', items: result.items, nextCursor: result.nextCursor });
+        setEarningsCursor(result.nextCursor);
+      } else {
+        setEarnings(result);
+      }
+    });
+  }, []);
+  const loadMoreFunded = useCallback(() => {
+    if (!fundedCursor) return;
+    void loadList<Funded>(`/api/me/funded?cursor=${fundedCursor}`).then((result) => {
+      if (result.kind === 'ok' && funded.kind === 'ok') {
+        setFunded({ kind: 'ok', items: [...funded.items, ...result.items], nextCursor: result.nextCursor });
+        setFundedCursor(result.nextCursor);
+      }
+    });
+  }, [fundedCursor, funded]);
+  const loadMoreEarnings = useCallback(() => {
+    if (!earningsCursor) return;
+    void loadList<Earning>(`/api/me/earnings?cursor=${earningsCursor}`).then((result) => {
+      if (result.kind === 'ok' && earnings.kind === 'ok') {
+        setEarnings({ kind: 'ok', items: [...earnings.items, ...result.items], nextCursor: result.nextCursor });
+        setEarningsCursor(result.nextCursor);
+      }
+    });
+  }, [earningsCursor, earnings]);
+
+  const loadSessions = useCallback(() => {
+    void fetch('/api/auth/sessions').then((r) => (r.ok ? r.json() : [])).then((rows: SessionRow[]) => setSessions(Array.isArray(rows) ? rows : []), () => setSessions([]));
+  }, []);
 
   useEffect(() => {
     fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then(setMe, () => setMe(null));
@@ -194,13 +247,19 @@ export default function Account() {
         </div>
       ))}
       <h2>Funded bounties</h2>
-      {funded.length === 0 ? <p className="muted">Nothing funded from this wallet yet.</p> : funded.map((f) => (
-        <div key={f.id} className="card">
-          <div className="row"><a href={`/b/${f.id}`}>{f.issueTitle || `Bounty ${f.id}`}</a><span className="badge">{f.status}</span></div>
-          <div className="row muted"><span className="amount">{money(f.amount, f.token, tokens)}</span>
-            {f.status === 'OPEN' && <span><button disabled={busy} onClick={() => act(f.id, 'release')}>Release</button> {refundWindow(f.deadline).open ? <button className="ghost" disabled={busy} onClick={() => act(f.id, 'refund')}>Refund</button> : <small>{refundWindow(f.deadline).label}</small>}</span>}</div>
-        </div>
-      ))}
+      <FundedList state={funded} tokens={tokens} busy={working} onRetry={loadFunded} onAction={(id, kind) => setConfirm({ id, kind })} onLoadMore={loadMoreFunded} />
+      {confirm && confirmed && (
+        <ConfirmDialog
+          action={confirm.kind}
+          amount={money(confirmed.amount, confirmed.token, tokens)}
+          recipient={confirmed.winnerAddress ?? confirmed.payouts?.[0]?.winnerAddress}
+          busy={working}
+          onConfirm={onConfirm}
+          onCancel={closeConfirm}
+        />
+      )}
+      <h2>Contributor earnings</h2>
+      <EarningsList state={earnings} tokens={tokens} onRetry={loadEarnings} onLoadMore={loadMoreEarnings} />
       {submitted && <p className="muted" role="status">Tracking confirmation… <a href={explorerTx(submitted)} rel="noreferrer noopener">View transaction ↗</a></p>}
       <p className="muted">We never ask for your secret key; you only sign a message in Freighter.</p>
     </>
