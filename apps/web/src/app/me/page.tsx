@@ -2,16 +2,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { checkWalletBalances, type PayoutToken } from '@skillescrow/shared/src/readiness';
 import { errorText } from '@/lib/errors';
-import { connect, signLinkMessage, WalletUxError } from '@/lib/wallet';
-import { explorerTx, formatAddress, money, symbolFor, type TokenInfo } from '@/lib/api';
-import { networkPassphrase } from '@/lib/network';
-import { useSignedTransaction } from '@/lib/useSignedTransaction';
-import { CopyButton } from '@/components/CopyButton';
-import { EarningsList, FundedList, loadList, type Earning, type Funded, type ListState } from './account-lists';
-import { ConfirmDialog } from './confirm-dialog';
-import { startAccountLookup, type WalletAccount } from './wallet-account';
-import { signOutOtherSessions, type SessionRow } from './sessions';
+import { connect, signLinkMessage, signTx, WalletUxError } from '@/lib/wallet';
+import { explorerTx, formatAddress, money, refundWindow, type TokenInfo } from '@/lib/api';
 
+interface Funded { id: string; issueTitle: string; amount: string; token: string; status: string; deadline: string }
+interface Earning {
+  id: string;
+  bountyId: string;
+  status: string;
+  winnerAddress?: string | null;
+  bounty?: { token: string; amount: string; feeBps: number; issueTitle?: string };
+}
 interface Me { login: string; wallet: string | null; csrfToken: string }
 
 export default function Account() {
@@ -78,45 +79,13 @@ export default function Account() {
 
   useEffect(() => {
     fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then(setMe, () => setMe(null));
-    loadFunded();
-    loadEarnings();
-    loadSessions();
+    fetch('/api/me/funded').then((r) => (r.ok ? r.json() : [])).then(setFunded, () => setFunded([]));
+    fetch('/api/me/earnings').then((r) => (r.ok ? r.json() : [])).then(setEarnings, () => setEarnings([]));
     fetch('/api/config').then((r) => (r.ok ? r.json() : null)).then((c) => setTokens(c?.tokens ?? []), () => setTokens([]));
   }, [loadFunded, loadEarnings, loadSessions]);
 
-  // #358: the lookup is aborted when the wallet changes, and its result is ignored after that.
-  useEffect(() => {
-    if (!me?.wallet) return;
-    const stop = startAccountLookup(me.wallet, setLookup);
-    return () => {
-      stop();
-      setLookup(null);
-    };
-  }, [me?.wallet]);
-  /** Only a result for the wallet shown counts; anything else means the check is still running. */
-  const walletAccount = me?.wallet && lookup?.wallet === me.wallet ? lookup : null;
-  const checkingReadiness = Boolean(me?.wallet) && !walletAccount;
-
-  /** Tokens to check: those of open bounties and of unpaid earnings. Defaults to USDC. */
-  const payoutTokens = useMemo<PayoutToken[]>(() => {
-    const symbols = new Set<string>();
-    if (funded.kind === 'ok') for (const f of funded.items) if (f.status === 'OPEN') symbols.add(symbolFor(f.token, tokens));
-    if (earnings.kind === 'ok') for (const e of earnings.items) if (!e.txHash) symbols.add(symbolFor(e.bounty.token, tokens));
-    const known = Array.from(symbols).filter((s): s is PayoutToken => s === 'USDC' || s === 'XLM');
-    return known.length > 0 ? known : ['USDC'];
-  }, [funded, earnings, tokens]);
-
-  const readiness = useMemo(
-    () => (walletAccount
-      ? checkWalletBalances(walletAccount.account, payoutTokens, { usdcIssuer: process.env.NEXT_PUBLIC_USDC_ISSUER })
-      : null),
-    [walletAccount, payoutTokens],
-  );
-
-  const closeConfirm = useCallback(() => setConfirm(null), []);
-
-  /** Maintainer actions: the API builds the transaction, the wallet signs it, the API relays it. */
-  async function act(id: string, kind: 'release' | 'refund') {
+  /** Maintainer and winner actions: the API builds the transaction, Freighter signs it, the API relays it. */
+  async function act(id: string, kind: 'release' | 'refund' | 'claim') {
     if (!me?.wallet) return;
     const wallet = me.wallet;
     setMsg(null);
@@ -153,12 +122,22 @@ export default function Account() {
     if (!ok) return;
     setBusy(true); setMsg(null);
     try {
-      const r = await fetch('/api/wallet', { method: 'DELETE', headers: { 'x-csrf-token': me.csrfToken } });
-      if (!r.ok) throw new WalletUxError('Could not unlink the wallet.');
-      setMe({ ...me, wallet: null });
-      setMsg({ ok: true, text: 'Wallet unlinked.' });
-    } catch {
-      setMsg({ ok: false, text: 'Could not unlink the wallet. Please try again.' });
+      const address = await connect(PASSPHRASE);
+      const roleError = kind === 'claim' ? 'not_winner' : 'not_maintainer';
+      if (address !== me.wallet) throw new WalletUxError(errorText(roleError, 'Wrong wallet.'));
+      const h = { 'content-type': 'application/json', 'x-csrf-token': me.csrfToken };
+      const b = await fetch(`/api/bounties/${id}/${kind}/build`, { method: 'POST', headers: h, body: '{}' });
+      const bj = await b.json();
+      if (!b.ok) throw new WalletUxError(errorText(bj.error?.code, bj.error?.message ?? 'Could not prepare the transaction.'));
+      const signed = await signTx(bj.xdr, address, PASSPHRASE);
+      const s = await fetch('/api/tx/submit', { method: 'POST', headers: h, body: JSON.stringify({ xdr: signed, address }) });
+      const sj = await s.json();
+      if (!s.ok) throw new WalletUxError('The network rejected the transaction.');
+      setSubmitted(sj.hash ?? null);
+      const label = kind === 'release' ? 'Release' : kind === 'refund' ? 'Refund' : 'Claim';
+      setMsg({ ok: true, text: `${label} submitted and is being confirmed.` });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof WalletUxError ? e.message : 'Something went wrong. Please try again.' });
     } finally { setBusy(false); }
   }
 
@@ -215,8 +194,8 @@ export default function Account() {
     </>
   );
 
-  const confirmed = confirm && funded.kind === 'ok' ? funded.items.find((f) => f.id === confirm.id) : undefined;
-  const working = busy || tx.busy;
+  const claimable = earnings.filter((e) => e.status === 'FAILED' || e.status === 'AWAITING_MAINTAINER');
+
   return (
     <>
       <p className="eyebrow" style={{ marginTop: '2.5rem' }}>Account</p>
@@ -257,28 +236,16 @@ export default function Account() {
       <button onClick={link} disabled={working}>{busy ? 'Waiting for Freighter…' : me.wallet ? 'Change wallet' : 'Link wallet'}</button>
       {me.wallet && <button onClick={unlink} disabled={working}>Unlink wallet</button>}
       {msg && <p role="status" className={msg.ok ? 'ok' : 'error'}>{msg.text}</p>}
-      <h2>Sessions</h2>
-      {sessions === null ? <p className="muted">Loading sessions…</p> : sessions.length === 0 ? <p className="muted">No sessions recorded.</p> : (
-        <ul style={{ margin: 0, paddingLeft: '1rem' }}>
-          {sessions.map((row) => (
-            <li key={row.id} className="muted small">
-              {row.current && <strong>This browser · </strong>}
-              Signed in {new Date(row.createdAt).toLocaleString()}
-              {row.lastSeenAt && <> · last seen {new Date(row.lastSeenAt).toLocaleString()}</>}
-              {' · '}{row.ipPrefix || 'unknown network'} · {row.userAgent ? row.userAgent.slice(0, 60) : 'unknown client'}
-              {!row.current && (
-                <>
-                  {' '}
-                  <button onClick={() => void revokeSession(row.id)} disabled={working}>Revoke</button>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {sessions && sessions.some((row) => !row.current) && (
-        <button onClick={() => void signOutOthers()} disabled={working}>Sign out everywhere else</button>
-      )}
+      <h2>Claimable payouts</h2>
+      {claimable.length === 0 ? <p className="muted">No claimable payouts waiting.</p> : claimable.map((e) => (
+        <div key={e.id} className="card">
+          <div className="row"><a href={`/b/${e.bountyId}`}>{e.bounty?.issueTitle || `Bounty ${e.bountyId}`}</a><span className="badge">{e.status}</span></div>
+          <div className="row muted">
+            <span className="amount">{e.bounty ? money(e.bounty.amount, e.bounty.token, tokens) : e.bountyId}</span>
+            <button disabled={busy || !me.wallet} onClick={() => act(e.bountyId, 'claim')}>Claim</button>
+          </div>
+        </div>
+      ))}
       <h2>Funded bounties</h2>
       <FundedList state={funded} tokens={tokens} busy={working} onRetry={loadFunded} onAction={(id, kind) => setConfirm({ id, kind })} onLoadMore={loadMoreFunded} />
       {confirm && confirmed && (

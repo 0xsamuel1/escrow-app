@@ -35,7 +35,10 @@ COPY --from=build /app/packages ./packages
 USER node
 EXPOSE 3001
 
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3001/livez').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+
 # Same image runs either the API server (default) or the background worker:
 #   API:    node apps/api/dist/server.mjs
-#   Worker: node apps/api/dist/worker.mjs
+#   Worker: node apps/api/dist/worker.mjs (override/disable HEALTHCHECK via --no-healthcheck)
 CMD ["node", "apps/api/dist/server.mjs"]
