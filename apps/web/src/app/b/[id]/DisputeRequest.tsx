@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 
 export default function DisputeRequest({ bountyId }: { bountyId: string }) {
   const [reason, setReason] = useState('');
-  const [state, setState] = useState<'idle' | 'sending' | 'done' | 'error'>('idle');
+  const [state, setState] = useState<'loading' | 'idle' | 'sending' | 'done' | 'already' | 'error'>('loading');
   const [message, setMessage] = useState('');
   const [csrf, setCsrf] = useState<string | null | undefined>(undefined);
   useEffect(() => {
