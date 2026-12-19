@@ -20,6 +20,7 @@ export default function Admin() {
   const [me, setMe] = useState<{ isAdmin: boolean; csrfToken: string } | null | undefined>(undefined);
   const [disputes, setDisputes] = useState<Dispute[]>([]);
   const [payouts, setPayouts] = useState<Payout[]>([]);
+  const [payoutTab, setPayoutTab] = useState<PayoutTab>('FAILED');
   const [status, setStatus] = useState<Status | null>(null);
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [loadError, setLoadError] = useState(false);
@@ -46,7 +47,8 @@ export default function Admin() {
     if (!s.error) setStatus(s.value as Status);
     if (!config.error) setTokens((config.value as { tokens?: TokenInfo[] } | null)?.tokens ?? []);
   }, []);
-  useEffect(() => { fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then((m) => { setMe(m); if (m?.isAdmin) void load(); }, () => setMe(null)); }, [load]);
+  useEffect(() => { fetch('/api/auth/me').then((r) => (r.ok ? r.json() : null)).then((m) => { setMe(m); if (m?.isAdmin) void load('FAILED'); }, () => setMe(null)); }, [load]);
+
   const hdr = () => ({ 'content-type': 'application/json', 'x-csrf-token': me!.csrfToken });
   async function call(url: string, body: object) {
     const r = await fetch(`/api${url}`, { method: 'POST', headers: hdr(), body: JSON.stringify(body) });
@@ -58,39 +60,31 @@ export default function Admin() {
   async function signed(buildPath: string, buildBody: (arbiter: string) => object) {
     const r = await tx.run({ csrfToken: me!.csrfToken, buildUrl: `/api${buildPath}`, buildBody });
     if (!r.ok) throw new WalletUxError(r.error);
+    return r.hash;
   }
-  async function run(fn: () => Promise<string>) {
+  async function run(fn: () => Promise<{ text: string; hash?: string | null }>) {
     setMsg(null);
-    try { setMsg({ ok: true, text: await fn() }); await load(); }
+    try { setMsg({ ok: true, ...(await fn()) }); await load(payoutTab); }
     catch (e) { setMsg({ ok: false, text: e instanceof WalletUxError ? e.message : 'Something went wrong.' }); }
   }
   const openOnChain = (d: Dispute) => run(async () => {
-    await signed(`/admin/disputes/${d.id}/open-onchain`, (arbiter) => ({ arbiterAddress: arbiter }));
-    return 'Dispute opened on chain. Release and refund are frozen for this bounty.';
+    const hash = await signed(`/admin/disputes/${d.id}/open-onchain`, (arbiter) => ({ arbiterAddress: arbiter }));
+    return { text: 'Dispute opened on chain. Release and refund are frozen for this bounty.', hash };
   });
   const doResolve = (d: Dispute) => run(async () => {
     const f = form[d.id] ?? { winner: '', bps: '', note: '' };
     const bps = Number(f.bps);
     if (!Number.isInteger(bps) || bps < 0 || bps > 10000) throw new WalletUxError('Winner share must be 0 to 10000 basis points.');
-    if (bps > 0 && !isValidStellarAddress(f.winner)) throw new WalletUxError('Enter a valid Stellar winner address (G… 56 characters).');
-    await signed(`/admin/disputes/${d.id}/resolve/build`, (arbiter) => ({ arbiterAddress: arbiter, winnerBps: bps, ...(bps > 0 ? { winner: f.winner } : {}), note: f.note }));
-    return 'Resolution submitted. The bounty updates once it confirms.';
+    const hash = await signed(`/admin/disputes/${d.id}/resolve/build`, (arbiter) => ({ arbiterAddress: arbiter, winnerBps: bps, ...(bps > 0 ? { winner: f.winner } : {}), note: f.note }));
+    return { text: 'Resolution submitted. The bounty updates once it confirms.', hash };
   });
   const doReject = (d: Dispute) => run(async () => {
     const note = (form[d.id]?.note ?? '').trim();
     if (!note) throw new WalletUxError('Add a note explaining the rejection.');
     await call(`/admin/disputes/${d.id}/reject`, { note });
-    return 'Dispute rejected.';
+    return { text: 'Dispute rejected.' };
   });
-  async function confirmAction() {
-    if (!pending) return;
-    setConfirmBusy(true);
-    if (pending.kind === 'resolve') await doResolve(pending.dispute);
-    else await doReject(pending.dispute);
-    setConfirmBusy(false);
-    setPending(null);
-  }
-  const retry = (p: Payout) => run(async () => { await call(`/admin/payouts/${p.id}/retry`, {}); return 'Payout re-queued.'; });
+  const retry = (p: Payout) => run(async () => { await call(`/admin/payouts/${p.id}/retry`, {}); return { text: 'Payout re-queued.' }; });
   const set = (id: string, k: 'winner' | 'bps' | 'note', v: string) => setForm((s) => ({ ...s, [id]: { winner: '', bps: '', note: '', ...s[id], [k]: v } }));
 
   /** Builds a human-readable split preview for the resolve form. */
@@ -118,55 +112,54 @@ export default function Admin() {
       <h1>Admin</h1>
       {loadError && <div className="panel warn-panel"><p className="error" role="alert">Some admin data could not be loaded. The lists below may be incomplete.</p><button type="button" className="ghost" onClick={() => void load()}>Retry</button></div>}
       {status && <p className="muted">Indexer ledger {status.indexerLedger ?? 'n/a'} · {status.openDisputes} open disputes · {status.failedPayouts} failed payouts · {status.waitingPayouts} waiting</p>}
-      {msg && <p role="status" className={msg.ok ? 'ok' : 'error'}>{msg.text}</p>}
-      {pending && (
-        <ConfirmDialog
-          action={pending.kind === 'resolve' ? 'resolve' : 'reject'}
-          amount={pending.kind === 'resolve' ? pendingResolveAmount : money(pending.dispute.bounty.amount, pending.dispute.bounty.token, tokens)}
-          recipient={pending.kind === 'resolve' ? (form[pending.dispute.id]?.winner || null) : null}
-          busy={confirmBusy}
-          onConfirm={() => void confirmAction()}
-          onCancel={() => { if (!confirmBusy) setPending(null); }}
-        />
-      )}
+      {msg && <AdminActionResult ok={msg.ok} text={msg.text} hash={msg.hash} />}
       <h2>Disputes (oldest first)</h2>
-      {disputes.length === 0 ? <p className="muted">No open disputes.</p> : disputes.map((d) => {
-        const f = form[d.id] ?? { winner: '', bps: '', note: '' };
-        const bps = Number(f.bps);
-        const bpsValid = Number.isInteger(bps) && bps >= 0 && bps <= 10000;
-        const addressValid = bps === 0 || isValidStellarAddress(f.winner);
-        const preview = bpsValid ? resolvePreview(d, bps) : null;
-        return (
-          <div key={d.id} className="card" style={d.overdue ? { borderColor: 'var(--warn)' } : undefined}>
-            <div className="row"><strong>{d.bounty.repo.fullName} · {d.bounty.issueTitle || `Bounty ${d.bounty.id}`}</strong><span className="badge">{d.status}{d.overdue ? ` · ${overdueLabel(status?.disputeReviewHours)}` : ''}</span></div>
-            <p className="muted">{money(d.bounty.amount, d.bounty.token, tokens)} · maintainer <code data-address={d.bounty.maintainer} title={d.bounty.maintainer}>{formatAddress(d.bounty.maintainer).display}</code></p>
-            <p>Reason: {d.reason}</p>
-            <p className="muted">PRs: {d.bounty.prs.map((p) => `#${p.number} ${p.authorLogin}${p.reviews[0] ? ` (AI: ${p.reviews[0].verdict} ${p.reviews[0].score})` : ''}`).join(', ') || 'none'}</p>
-            {d.status === 'requested' && <p><button onClick={() => openOnChain(d)}>Open on chain</button></p>}
-            {d.status === 'opened_onchain' && (
-              <>
-                <p className="row">
-                  <input
-                    placeholder="Winner G… address"
-                    value={f.winner}
-                    onChange={(e) => set(d.id, 'winner', e.target.value)}
-                    aria-label="Winner address"
-                    disabled={bps === 0}
-                  />
-                  <input placeholder="Winner bps (0–10000)" inputMode="numeric" value={f.bps} onChange={(e) => set(d.id, 'bps', e.target.value)} aria-label="Winner basis points" />
-                  <button onClick={() => setPending({ kind: 'resolve', dispute: d })} disabled={!bpsValid || !addressValid}>Resolve</button>
-                </p>
-                {preview && <p className="muted small">{preview}</p>}
-                {f.winner && !addressValid && <p className="error small">Enter a valid Stellar address (G… 56 characters).</p>}
-              </>
-            )}
-            <p className="row"><input placeholder="Note" value={f.note} onChange={(e) => set(d.id, 'note', e.target.value)} aria-label="Note" />{d.status === 'requested' && <button onClick={() => setPending({ kind: 'reject', dispute: d })}>Reject</button>}</p>
+      {disputes.length === 0 ? <p className="muted">No open disputes.</p> : disputes.map((d) => (
+        <div key={d.id} className="card" style={d.overdue ? { borderColor: 'var(--warn)' } : undefined}>
+          <div className="row"><strong>{d.bounty.repo.fullName} · {d.bounty.issueTitle || `Bounty ${d.bounty.id}`}</strong><span className="badge">{d.status}{d.overdue ? ` · ${overdueLabel(status?.disputeReviewHours)}` : ''}</span></div>
+          <p className="muted">{money(d.bounty.amount, d.bounty.token, tokens)} · maintainer <code data-address={d.bounty.maintainer} title={d.bounty.maintainer}>{formatAddress(d.bounty.maintainer).display}</code></p>
+          <p>Reason: {d.reason}</p>
+          <p className="muted">PRs: {d.bounty.prs.map((p) => `#${p.number} ${p.authorLogin}${p.reviews[0] ? ` (AI: ${p.reviews[0].verdict} ${p.reviews[0].score})` : ''}`).join(', ') || 'none'}</p>
+          {d.status === 'requested' && <p><button onClick={() => openOnChain(d)}>Open on chain</button></p>}
+          {d.status === 'opened_onchain' && (
+            <p className="row">
+              <input placeholder="Winner G… address" value={form[d.id]?.winner ?? ''} onChange={(e) => set(d.id, 'winner', e.target.value)} aria-label="Winner address" />
+              <input placeholder="Winner bps (0–10000)" inputMode="numeric" value={form[d.id]?.bps ?? ''} onChange={(e) => set(d.id, 'bps', e.target.value)} aria-label="Winner basis points" />
+              <button onClick={() => resolve(d)}>Resolve</button>
+            </p>
+          )}
+          <p className="row"><input placeholder="Note" value={form[d.id]?.note ?? ''} onChange={(e) => set(d.id, 'note', e.target.value)} aria-label="Note" />{d.status === 'requested' && <button onClick={() => reject(d)}>Reject</button>}</p>
+        </div>
+      ))}
+      <h2>Payouts</h2>
+      <p className="row" role="tablist" aria-label="Payout status">
+        {PAYOUT_TABS.map((tab) => (
+          <button
+            key={tab}
+            role="tab"
+            aria-selected={payoutTab === tab}
+            className={payoutTab === tab ? '' : 'ghost'}
+            onClick={() => { setPayoutTab(tab); void load(tab); }}
+          >
+            {tab === 'FAILED' ? 'Failed' : tab === 'PENDING_WALLET' ? 'Pending wallet' : 'Awaiting maintainer'}
+          </button>
+        ))}
+      </p>
+      {payouts.length === 0 ? <p className="muted">No {payoutTab.toLowerCase().replace(/_/g, ' ')} payouts.</p> : payouts.map((p) => (
+        <div key={p.id} className="card">
+          <div className="row">
+            <span>{p.repoFullName ? `${p.repoFullName} · ` : ''}Bounty {p.bountyId} · PR #{p.prNumber}</span>
+            <span className="badge">{p.status}</span>
           </div>
-        );
-      })}
-      <h2>Failed payouts</h2>
-      {payouts.length === 0 ? <p className="muted">None.</p> : payouts.map((p) => (
-        <div key={p.id} className="card"><div className="row"><span>Bounty {p.bountyId} · PR #{p.prNumber}</span>{!p.txHash ? <button onClick={() => retry(p)}>Retry</button> : <span className="muted">tx submitted: verify on chain</span>}</div><div className="muted">{p.lastError}</div></div>
+          <p className="muted" style={{ margin: '0.25rem 0 0' }}>
+            PR author: {p.authorLogin ? `@${p.authorLogin}` : 'unknown'} · Age: {ageLabel(p.createdAt)}
+          </p>
+          {p.lastError && <div className="muted">{p.lastError}</div>}
+          <div className="row" style={{ marginTop: '0.5rem' }}>
+            {p.status === 'FAILED' && !p.txHash ? <button onClick={() => retry(p)}>Retry</button> : p.txHash ? <span className="muted">tx submitted: verify on chain</span> : <span className="muted">Waiting for action</span>}
+            {p.txHash && <a className="mono" href={explorerTx(p.txHash)} rel="noreferrer noopener">View tx ↗</a>}
+          </div>
+        </div>
       ))}
     </>
   );
