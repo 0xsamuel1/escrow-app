@@ -121,6 +121,36 @@ export function redisCooldown(redis: RedisCooldownClient): AlertCooldownStore {
   };
 }
 
+/** Payload shape posted to ALERT_WEBHOOK_URL (#90). */
+export const ALERT_WEBHOOK_FORMATS = ['slack', 'discord', 'generic'] as const;
+export type AlertWebhookFormat = (typeof ALERT_WEBHOOK_FORMATS)[number];
+
+/** Discord rejects `content` longer than this. */
+const DISCORD_CONTENT_MAX = 2000;
+
+/**
+ * The JSON body for one alert in the receiver's format:
+ * - slack: an incoming-webhook message, `{ text }`.
+ * - discord: a webhook message, `{ content, username, allowed_mentions }`. Mentions are disabled so
+ *   alert text (which can echo user input) can never ping @everyone or a role.
+ * - generic: `{ text, message, source }`. `text` keeps the payload the API sent before #90.
+ */
+export function alertPayload(format: AlertWebhookFormat, message: string): Record<string, unknown> {
+  const text = `SkillEscrow: ${message}`;
+  switch (format) {
+    case 'slack':
+      return { text };
+    case 'discord':
+      return {
+        content: text.length > DISCORD_CONTENT_MAX ? `${text.slice(0, DISCORD_CONTENT_MAX - 1)}…` : text,
+        username: 'SkillEscrow',
+        allowed_mentions: { parse: [] },
+      };
+    case 'generic':
+      return { text, message, source: 'skillescrow' };
+  }
+}
+
 /** Sends alerts to the webhook, at most once per message per cooldown. */
 export function alertSender(
   url: string | undefined,
@@ -128,6 +158,7 @@ export function alertSender(
   cooldownMs = ALERT_COOLDOWN_MS,
   fetchImpl: typeof fetch = fetch,
   store: AlertCooldownStore = memoryCooldown(),
+  format: AlertWebhookFormat = 'generic',
 ) {
   return async (messages: string[], now = Date.now()) => {
     for (const m of messages) {
@@ -135,7 +166,7 @@ export function alertSender(
       const key = m.startsWith('Indexer is ') && m.includes(' ledgers behind') ? 'indexer_lag' : m;
       if (!await store.claim(key, now, cooldownMs)) continue;
       log('ALERT', m);
-      if (url) await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: `SkillEscrow: ${m}` }) }).catch(() => {});
+      if (url) await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(alertPayload(format, m)) }).catch(() => {});
     }
   };
 }
