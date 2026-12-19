@@ -50,6 +50,10 @@ export const listQuerySchema = z.object({
   cursor: z.string().regex(/^\d{1,18}$/).optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
+export const paginationQuerySchema = z.object({
+  cursor: z.string().regex(/^\d{1,18}$/).optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
 
 export function registerApi(app: FastifyInstance, d: ApiDeps) {
   const cookies = (req: FastifyRequest) => parseCookies(req.headers.cookie);
@@ -222,7 +226,10 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
 
   app.get('/bounties', async (req, reply) => {
     const p = listQuerySchema.safeParse(req.query);
-    if (!p.success) return err(reply, 400, 'bad_request', 'invalid query');
+    if (!p.success) {
+      const issues = p.error.issues.map((i) => i.path.join('.') || 'query').filter(Boolean);
+      return err(reply, 400, 'bad_request', `invalid query${issues.length > 0 ? `: ${issues.join(', ')}` : ''}`);
+    }
     const f = p.data;
     const rows = await d.db.bounty.findMany({
       where: {
@@ -285,21 +292,35 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
   });
 
   app.get('/me/earnings', authed(false), async (req) => {
+    const p = paginationQuerySchema.safeParse(req.query);
+    if (!p.success) return err(reply, 400, 'bad_request', 'invalid query');
+    const f = p.data;
     const u = (req as Authed).user!;
-    return ser(await d.db.payout.findMany({
+    const rows = await d.db.payout.findMany({
       where: { winnerGithubId: u.githubId },
       include: { bounty: { select: { token: true, amount: true, feeBps: true, issueTitle: true } } },
       orderBy: { createdAt: 'desc' },
-    }));
+      take: f.limit + 1,
+      ...(f.cursor ? { skip: 1, cursor: { id: BigInt(f.cursor) } } : {}),
+    });
+    const items = rows.slice(0, f.limit);
+    return ser({ items, nextCursor: rows.length > f.limit ? items.at(-1)?.id : null });
   });
   app.get('/me/funded', authed(false), async (req) => {
+    const p = paginationQuerySchema.safeParse(req.query);
+    if (!p.success) return err(reply, 400, 'bad_request', 'invalid query');
+    const f = p.data;
     const u = (req as Authed).user!;
-    if (!u.wallet) return [];
-    return ser(await d.db.bounty.findMany({
+    if (!u.wallet) return ser({ items: [], nextCursor: null });
+    const rows = await d.db.bounty.findMany({
       where: { maintainer: u.wallet },
       orderBy: { id: 'desc' },
       include: { payouts: { where: { status: 'AWAITING_MAINTAINER' }, orderBy: { createdAt: 'desc' }, take: 1, select: { winnerAddress: true } } },
-    }));
+      take: f.limit + 1,
+      ...(f.cursor ? { skip: 1, cursor: { id: BigInt(f.cursor) } } : {}),
+    });
+    const items = rows.slice(0, f.limit);
+    return ser({ items, nextCursor: rows.length > f.limit ? items.at(-1)?.id : null });
   });
 
   app.get('/users/:login', async (req, reply) => {
