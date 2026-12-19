@@ -59,6 +59,9 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
   const cookies = (req: FastifyRequest) => parseCookies(req.headers.cookie);
   const secure = d.login?.callbackUrl.startsWith('https://') ?? false;
 
+  const configCache = { data: null as unknown, timestamp: 0, stale: false };
+  const CONFIG_CACHE_TTL = 30_000;
+
   async function requireUser(req: Authed, reply: FastifyReply, mutating: boolean) {
     const sid = cookies(req)[COOKIE];
     const user = await getSessionUser(d.db, sid);
@@ -204,14 +207,27 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
   // detail, profile and filters). We chose exclusion over redaction so that no
   // title, repo name or criteria can leak; the maintainer still sees them on /me.
   app.get('/config', async (_req, reply) => {
+    const now = Date.now();
+    const isCacheFresh = configCache.data && now - configCache.timestamp < CONFIG_CACHE_TTL;
+
+    if (isCacheFresh) return ser(configCache.data);
+
     try {
       const config = await d.chain?.getConfig?.();
       const tokens = await Promise.all((d.tokens ?? []).map(async (token) => {
         const limits = await d.chain?.getTokenLimits?.(token.address);
         return { ...token, minAmount: limits?.min_amount.toString() ?? null, maxAmount: limits?.max_amount.toString() ?? null };
       }));
-      return ser({ feeBps: config?.fee_bps ?? null, graceSecs: config?.grace_secs ?? null, minDurationSecs: config?.min_duration_secs ?? null, maxDurationSecs: config?.max_duration_secs ?? null, tokens });
+      const result = { feeBps: config?.fee_bps ?? null, graceSecs: config?.grace_secs ?? null, minDurationSecs: config?.min_duration_secs ?? null, maxDurationSecs: config?.max_duration_secs ?? null, tokens };
+      configCache.data = result;
+      configCache.timestamp = now;
+      configCache.stale = false;
+      return ser(result);
     } catch {
+      if (configCache.data) {
+        configCache.stale = true;
+        return reply.header('cache-control', 'no-cache').code(200).send(ser(configCache.data));
+      }
       return err(reply, 503, 'config_unavailable', 'escrow configuration is temporarily unavailable');
     }
   });
@@ -245,7 +261,20 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
       take: f.limit + 1,
       ...(f.cursor ? { skip: 1, cursor: { id: BigInt(f.cursor) } } : {}),
     });
-    const items = rows.slice(0, f.limit);
+    const items = rows.slice(0, f.limit).map((b) => ({
+      id: b.id,
+      repo: b.repo,
+      issueNumber: b.issueNumber,
+      issueTitle: b.issueTitle,
+      issueUrl: b.issueUrl,
+      token: b.token,
+      amount: b.amount,
+      feeBps: b.feeBps,
+      deadline: b.deadline,
+      status: b.status,
+      prs: b._count.prs,
+      createdAt: b.createdAt,
+    }));
     return ser({ items, nextCursor: rows.length > f.limit ? items.at(-1)?.id : null });
   });
 
@@ -260,9 +289,28 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
     // #327: expose when each review was made and for which commit, plus the
     // PR's current head, so clients can mark a verdict stale after a force push.
     return ser({
-      ...b,
+      id: b.id,
+      repo: b.repo,
+      issueNumber: b.issueNumber,
+      issueTitle: b.issueTitle,
+      issueUrl: b.issueUrl,
+      criteria: b.criteria,
+      token: b.token,
+      amount: b.amount,
+      feeBps: b.feeBps,
+      deadline: b.deadline,
+      relayerAllowed: b.relayerAllowed,
+      status: b.status,
+      winnerAddress: b.winnerAddress,
+      createdAt: b.createdAt,
+      updatedAt: b.updatedAt,
       prs: b.prs.map((l) => ({
-        ...l.pr,
+        id: l.pr.id,
+        number: l.pr.number,
+        authorGithubId: l.pr.authorGithubId,
+        state: l.pr.state,
+        title: l.pr.title,
+        url: l.pr.url,
         headSha: l.pr.headSha,
         reviews: l.pr.reviews.map((r) => ({
           verdict: r.verdict, score: r.score, flags: r.flags, criteria: (r.result as { criteria?: unknown }).criteria ?? undefined,
@@ -270,7 +318,8 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
           createdAt: r.createdAt, model: r.model, headSha: r.headSha, inputTokens: r.inputTokens, outputTokens: r.outputTokens,
         })),
       })),
-    }); // the API keeps returning a flat PR list
+      payouts: b.payouts,
+    });
   });
 
   app.post('/bounties/:id/dispute', { ...authed(true), ...mutationLimit }, async (req, reply) => {
@@ -326,22 +375,45 @@ export function registerApi(app: FastifyInstance, d: ApiDeps) {
   app.get('/users/:login', async (req, reply) => {
     const u = await d.db.user.findFirst({ where: { githubLogin: { equals: (req.params as { login: string }).login, mode: 'insensitive' } } });
     if (!u) return err(reply, 404, 'not_found', 'user not found');
+
+    const q = req.query as { limit?: string; cursor?: string };
+    const limit = q.limit ? Math.min(Math.max(1, parseInt(q.limit, 10)), 50) : 20;
+    const cursor = q.cursor ? (!/^\d{1,18}$/.test(q.cursor) ? undefined : q.cursor) : undefined;
+
     const paid = await d.db.payout.findMany({
       where: { winnerGithubId: u.githubId, status: 'CONFIRMED', bounty: { is: { repo: { is: { private: false } } } } },
       include: { bounty: { select: { id: true, token: true, amount: true, feeBps: true, issueTitle: true, issueUrl: true } } },
       orderBy: { createdAt: 'desc' },
+      take: limit + 1,
+      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
     });
-    const earned = new Map<string, bigint>();
-    for (const p of paid) {
-      earned.set(p.bounty.token, (earned.get(p.bounty.token) ?? 0n) + net(BigInt(p.bounty.amount), p.bounty.feeBps));
+
+    const items = paid.slice(0, limit);
+
+    const countResult = await d.db.payout.aggregate({
+      where: { winnerGithubId: u.githubId, status: 'CONFIRMED', bounty: { is: { repo: { is: { private: false } } } } },
+      _count: true,
+      _min: { createdAt: true },
+    });
+
+    const allPayouts = await d.db.payout.findMany({
+      where: { winnerGithubId: u.githubId, status: 'CONFIRMED', bounty: { is: { repo: { is: { private: false } } } } },
+      include: { bounty: { select: { token: true, amount: true, feeBps: true } } },
+    });
+
+    const earnedByToken = new Map<string, bigint>();
+    for (const p of allPayouts) {
+      earnedByToken.set(p.bounty.token, (earnedByToken.get(p.bounty.token) ?? 0n) + net(BigInt(p.bounty.amount), p.bounty.feeBps));
     }
+
     return ser({
       login: u.githubLogin,
       avatarUrl: u.avatarUrl,
-      paid: paid.map((p) => ({ bounty: p.bounty, txHash: p.txHash })),
-      earnedByToken: [...earned].map(([token, amount]) => ({ token, amount })),
-      paidCount: paid.length,
-      firstPayoutAt: paid.length ? paid.reduce((first, p) => p.createdAt < first ? p.createdAt : first, paid[0]!.createdAt) : null,
+      paid: items.map((p) => ({ bounty: p.bounty, txHash: p.txHash })),
+      earnedByToken: [...earnedByToken].map(([token, amount]) => ({ token, amount })),
+      paidCount: countResult._count,
+      firstPayoutAt: countResult._min.createdAt,
+      nextCursor: paid.length > limit ? items.at(-1)?.id : null,
     });
   });
 }
